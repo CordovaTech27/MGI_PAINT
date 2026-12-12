@@ -292,6 +292,7 @@ class VehicleResetUpdate(BaseModel):
     enabled: bool = False
     minValid: int = Field(default=4, ge=1, le=12)
     matchScore: int = Field(default=55, ge=1, le=100)
+    holdSeconds: float = Field(default=2, ge=0.5, le=30)
     rois: list[VehicleResetRoi] = Field(default_factory=list, max_length=12)
 
 
@@ -317,6 +318,7 @@ def update_vehicle_reset(body: VehicleResetUpdate, admin: dict = Depends(require
             [roi.model_dump() for roi in body.rois],
             admin["id"],
             body.matchScore,
+            body.holdSeconds,
         )
     except ValueError as exc:
         raise _vehicle_reset_error(exc) from exc

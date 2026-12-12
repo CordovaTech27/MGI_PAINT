@@ -72,48 +72,64 @@ class SpotMatchTests(unittest.TestCase):
         )
 
 
+def _step(state, matched, captured=False, busy=False, now=0.0, hold=2.0):
+    return vehicle_reset.step_latch(state, matched, captured, busy, now, hold)
+
+
 class LatchTests(unittest.TestCase):
-    def test_the_toast_fires_once_until_a_capture_and_the_floor_leaves(self):
+    def test_all_green_must_last_the_hold_time(self):
         state = vehicle_reset.fresh_latch()
-        fired = False
-        for _ in range(3):
-            state, fire = vehicle_reset.step_latch(state, True, False, False)
-            fired = fired or fire
-        self.assertTrue(fired)
-        state, fire = vehicle_reset.step_latch(state, True, False, False)
+        state, fire = _step(state, True, now=0)
         self.assertFalse(fire)
+        state, fire = _step(state, True, now=1.9)
+        self.assertFalse(fire)
+        state, fire = _step(state, True, now=2)
+        self.assertTrue(fire)
+        state, fire = _step(state, True, now=5)
+        self.assertFalse(fire)
+
+    def test_a_break_in_green_starts_the_hold_again(self):
+        state = vehicle_reset.fresh_latch()
+        state, _ = _step(state, True, now=0)
+        state, _ = _step(state, False, now=1.5)
+        state, fire = _step(state, True, now=1.6)
+        self.assertFalse(fire)
+        state, fire = _step(state, True, now=3.6)
+        self.assertTrue(fire)
+
+    def test_the_toast_fires_once_until_a_capture_and_the_floor_leaves(self):
+        state, _ = _step(vehicle_reset.fresh_latch(), True, now=0)
+        state, fire = _step(state, True, now=2)
+        self.assertTrue(fire)
         # Floor flickers off before any hood or roof: stay quiet.
-        state, _ = vehicle_reset.step_latch(state, False, False, False)
-        state, fire = vehicle_reset.step_latch(state, False, False, False)
-        self.assertFalse(state["announced"] is False and fire)
+        state, _ = _step(state, False, now=3)
+        state, fire = _step(state, False, now=4)
         self.assertTrue(state["announced"])
-        for _ in range(3):
-            state, fire = vehicle_reset.step_latch(state, True, False, False)
+        self.assertFalse(fire)
+        state, fire = _step(state, True, now=4.1)
+        state, fire = _step(state, True, now=7)
         self.assertFalse(fire)
         # A capture, then the floor leaves, then it comes back: reset again.
-        state, _ = vehicle_reset.step_latch(state, False, True, False)
-        state, _ = vehicle_reset.step_latch(state, False, False, False)
+        state, _ = _step(state, False, captured=True, now=8)
+        state, _ = _step(state, False, now=9)
         self.assertFalse(state["announced"])
-        fired = False
-        for _ in range(3):
-            state, fire = vehicle_reset.step_latch(state, True, False, False)
-            fired = fired or fire
-        self.assertTrue(fired)
+        state, fire = _step(state, True, now=9.1)
+        self.assertFalse(fire)
+        state, fire = _step(state, True, now=11.1)
+        self.assertTrue(fire)
 
     def test_a_stored_hood_resets_even_when_the_floor_stayed_green(self):
-        state = vehicle_reset.fresh_latch()
-        for _ in range(3):
-            state, _ = vehicle_reset.step_latch(state, True, False, False)
-        state, fire = vehicle_reset.step_latch(state, True, True, False)
+        state, _ = _step(vehicle_reset.fresh_latch(), True, now=0)
+        state, _ = _step(state, True, now=2)
+        state, fire = _step(state, True, captured=True, now=2.2)
         self.assertTrue(fire)
-        state, fire = vehicle_reset.step_latch(state, True, False, False)
+        state, fire = _step(state, True, now=2.4)
         self.assertFalse(fire)
 
     def test_a_busy_capture_does_not_reset(self):
-        state = vehicle_reset.fresh_latch()
-        for _ in range(3):
-            state, fire = vehicle_reset.step_latch(state, True, False, True)
-            self.assertFalse(fire)
+        state, _ = _step(vehicle_reset.fresh_latch(), True, busy=True, now=0)
+        state, fire = _step(state, True, busy=True, now=2)
+        self.assertFalse(fire)
         self.assertFalse(state["announced"])
 
 

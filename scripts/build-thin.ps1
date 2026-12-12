@@ -85,6 +85,18 @@ foreach ($file in "run_server.py", "check_system.py", "requirements.txt", ".env.
 }
 Copy-Item (Join-Path $root "frontend\dist") (Join-Path $release "web") -Recurse -Force
 
+# The empty-floor spots live in Mongo. The picture they were placed on is this file,
+# and the running app reads it from backend\data\vehicle_reset\reference.png.
+$floorSrc = Join-Path $backend "data\vehicle_reset\reference.png"
+if (Test-Path $floorSrc) {
+    $floorDestDir = Join-Path $target "data\vehicle_reset"
+    New-Item -ItemType Directory -Force -Path $floorDestDir | Out-Null
+    Copy-Item $floorSrc (Join-Path $floorDestDir "reference.png") -Force
+    Write-Host "Included the empty-floor reference image"
+} else {
+    Write-Host "No empty-floor reference image at backend\data\vehicle_reset\reference.png" -ForegroundColor Yellow
+}
+
 # 4. first install only: .env with a fresh JWT secret (an existing one is never overwritten)
 $envFile = Join-Path $target ".env"
 if (-not (Test-Path $envFile)) {
@@ -238,13 +250,22 @@ if ($Zip) {
     New-Item -ItemType Directory -Path $stage | Out-Null
     robocopy $release (Join-Path $stage "MG-Paint-Thin") /E /XD data browser-profile __pycache__ /XF .env *.pyc /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "staging the zip failed (robocopy $LASTEXITCODE)" }
+    $releaseFloor = Join-Path $target "data\vehicle_reset\reference.png"
+    if (Test-Path $releaseFloor) {
+        $stagedFloor = Join-Path $stage "MG-Paint-Thin\backend\data\vehicle_reset"
+        New-Item -ItemType Directory -Force -Path $stagedFloor | Out-Null
+        Copy-Item $releaseFloor (Join-Path $stagedFloor "reference.png") -Force
+    }
     $zipFile = Join-Path $root ("release\MG-Paint-Thin-{0}.zip" -f (Get-Date -Format "yyyyMMdd-HHmm"))
     Compress-Archive -Path (Join-Path $stage "MG-Paint-Thin") -DestinationPath $zipFile -Force
     Remove-Item $stage -Recurse -Force
     Write-Host ("Zip: {0} ({1:N1} MB)" -f $zipFile, ((Get-Item $zipFile).Length / 1MB))
 }
 
-$size = (Get-ChildItem $release -Recurse -File | Where-Object { $_.FullName -notlike "$target\data\*" -and $_.FullName -notlike "$target\browser-profile\*" } | Measure-Object Length -Sum).Sum
+$size = (Get-ChildItem $release -Recurse -File | Where-Object {
+    $_.FullName -notlike "$target\browser-profile\*" -and
+    ($_.FullName -notlike "$target\data\*" -or $_.Name -eq "reference.png")
+} | Measure-Object Length -Sum).Sum
 Write-Host ""
 Write-Host ("Done: {0} ({1:N1} MB)" -f $release, ($size / 1MB)) -ForegroundColor Green
 Write-Host "Station needs Python 3.10 + backend\requirements.txt packages + MongoDB. Start: $release\Start-MG-Paint.bat"

@@ -3,14 +3,16 @@
 One reference photo of the floor between cars, and squares placed on parts a
 vehicle covers (the painted bars, not the moving chain). A spot matches when
 the same pattern is on the live frame, allowing a small shift and a change in
-brightness. The cycle resets when enough spots match for a short run of frames.
-It fires again when a hood or a roof is stored, even if the floor never
-went dark, and then waits so a steady empty floor does not reset twice.
+brightness. The cycle resets when every required spot stays green for the hold time
+(2 seconds unless changed in Settings). It fires again when a hood or a
+roof is stored, even if the floor never went dark, and then waits so a
+steady empty floor does not reset twice.
 """
 
 from __future__ import annotations
 
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -28,7 +30,7 @@ DEFAULT_SIZE = 0.08
 MATCH_SCORE = 0.55
 MATCH_PERCENT = round(MATCH_SCORE * 100, 1)
 DEFAULT_MATCH_SCORE = int(MATCH_PERCENT)
-HITS_NEEDED = 3
+DEFAULT_HOLD_SECONDS = 2.0
 MISSES_NEEDED = 2
 POLL_SECONDS = 0.35
 WORK_SIDE = 640
@@ -40,7 +42,7 @@ _reference_key: tuple[float, int] | None = None
 _reference_gray: np.ndarray | None = None
 _last_frame_id = -1
 _latch = {
-    "hits": 0,
+    "greenSince": None,
     "misses": 0,
     "held": False,
     "announced": False,
@@ -58,32 +60,48 @@ def reference_path() -> Path:
 
 
 def fresh_latch() -> dict[str, Any]:
-    return {"hits": 0, "misses": 0, "held": False, "announced": False, "sawCapture": False}
+    return {"greenSince": None, "misses": 0, "held": False, "announced": False, "sawCapture": False}
 
 
-def step_latch(state: dict[str, Any], matched: bool, captured_now: bool, busy: bool) -> tuple[dict[str, Any], bool]:
+def hold_seconds(value: Any) -> float:
+    """How long every required spot must stay green. Clamped to 0.5–30 seconds."""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        seconds = DEFAULT_HOLD_SECONDS
+    return min(30.0, max(0.5, seconds))
+
+
+def step_latch(
+    state: dict[str, Any],
+    matched: bool,
+    captured_now: bool,
+    busy: bool,
+    now: float,
+    hold: float,
+) -> tuple[dict[str, Any], bool]:
     """Advance the reset latch by one camera check.
 
-    `matched` means enough spots agreed this frame. The reset fires once when the
-    match has held. A stored hood or roof arms it again, including when the floor
-    stayed green the whole time. A flicker with no capture does not toast twice.
+    `matched` means enough spots agreed this frame. The reset fires once that
+    green has lasted `hold` seconds without a break. A stored hood or roof arms
+    it again, including when the floor stayed green. A flicker with no capture
+    does not toast twice.
     """
     nxt = dict(state)
     if captured_now:
         nxt["sawCapture"] = True
     if matched:
-        nxt["hits"] = int(nxt["hits"]) + 1
         nxt["misses"] = 0
-        if nxt["hits"] >= HITS_NEEDED:
-            nxt["held"] = True
+        if nxt.get("greenSince") is None:
+            nxt["greenSince"] = now
+        nxt["held"] = (now - float(nxt["greenSince"])) >= hold
     else:
         nxt["misses"] = int(nxt["misses"]) + 1
-        nxt["hits"] = 0
-        if nxt["misses"] >= MISSES_NEEDED and nxt["held"]:
-            nxt["held"] = False
-            if nxt["announced"] and nxt["sawCapture"]:
-                nxt["announced"] = False
-    # Hood or roof is stored and this frame still matches: do not wait for the floor to go dark.
+        nxt["greenSince"] = None
+        nxt["held"] = False
+        if nxt["misses"] >= MISSES_NEEDED and nxt["announced"] and nxt["sawCapture"]:
+            nxt["announced"] = False
+    # Hood or roof is stored and the green hold is already satisfied.
     if matched and nxt["held"] and nxt["announced"] and nxt["sawCapture"] and not busy:
         nxt["announced"] = False
     fire = bool(nxt["held"] and not nxt["announced"] and not busy)
@@ -94,7 +112,13 @@ def step_latch(state: dict[str, Any], matched: bool, captured_now: bool, busy: b
 
 
 def default_settings() -> dict[str, Any]:
-    return {"enabled": False, "minValid": DEFAULT_MIN_VALID, "matchScore": DEFAULT_MATCH_SCORE, "rois": []}
+    return {
+        "enabled": False,
+        "minValid": DEFAULT_MIN_VALID,
+        "matchScore": DEFAULT_MATCH_SCORE,
+        "holdSeconds": DEFAULT_HOLD_SECONDS,
+        "rois": [],
+    }
 
 
 def match_percent(value: Any) -> float:
@@ -266,6 +290,7 @@ def read_settings() -> dict[str, Any]:
         "enabled": bool(doc.get("enabled", False)),
         "minValid": min_valid,
         "matchScore": int(match_percent(doc.get("matchScore", DEFAULT_MATCH_SCORE))),
+        "holdSeconds": hold_seconds(doc.get("holdSeconds", DEFAULT_HOLD_SECONDS)),
         "rois": rois,
         "hasImage": image.is_file(),
         "imageWidth": int(doc.get("imageWidth") or 0),
@@ -283,6 +308,7 @@ def save_settings(
     rois: list[dict[str, Any]],
     user_id: str,
     match_score: float = DEFAULT_MATCH_SCORE,
+    green_seconds: float = DEFAULT_HOLD_SECONDS,
 ) -> dict[str, Any]:
     cleaned = normalise_rois(rois)
     if len(rois) != len(cleaned):
@@ -293,6 +319,7 @@ def save_settings(
         "enabled": bool(enabled),
         "minValid": kept,
         "matchScore": int(match_percent(match_score)),
+        "holdSeconds": hold_seconds(green_seconds),
         "rois": cleaned,
         "updatedAt": datetime.now(timezone.utc),
         "updatedBy": user_id,
@@ -386,7 +413,14 @@ def _tick() -> None:
     from app.services.plc import cycle_flags, note_vehicle_reset
 
     flags = cycle_flags()
-    _latch, fire = step_latch(_latch, bool(result["reset"]), flags["captured"], flags["busy"])
+    _latch, fire = step_latch(
+        _latch,
+        bool(result["reset"]),
+        flags["captured"],
+        flags["busy"],
+        time.monotonic(),
+        float(settings["holdSeconds"]),
+    )
     if fire:
         if not note_vehicle_reset():
             _latch["announced"] = False

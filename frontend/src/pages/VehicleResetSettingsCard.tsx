@@ -12,6 +12,7 @@ interface VehicleResetSettings {
   enabled: boolean;
   minValid: number;
   matchScore: number;
+  holdSeconds: number;
   rois: Spot[];
   hasImage: boolean;
   imageWidth: number;
@@ -22,6 +23,7 @@ const EMPTY: VehicleResetSettings = {
   enabled: true,
   minValid: 4,
   matchScore: 55,
+  holdSeconds: 2,
   rois: [],
   hasImage: false,
   imageWidth: 0,
@@ -48,6 +50,7 @@ function parseSettings(data: unknown): VehicleResetSettings {
     enabled: value.enabled === true,
     minValid: Math.max(1, Math.min(MAX_SPOTS, Number(value.minValid) || 4)),
     matchScore: Math.max(1, Math.min(100, Number(value.matchScore) || 55)),
+    holdSeconds: Math.max(0.5, Math.min(30, Number(value.holdSeconds) || 2)),
     rois,
     hasImage: value.hasImage === true,
     imageWidth: Number(value.imageWidth) || 0,
@@ -124,6 +127,7 @@ export function VehicleResetSettingsCard() {
         enabled: current.enabled,
         minValid: current.minValid,
         matchScore: current.matchScore,
+        holdSeconds: current.holdSeconds,
         rois: current.rois,
       }));
       setImageVersion(Date.now());
@@ -197,6 +201,7 @@ export function VehicleResetSettingsCard() {
           enabled: draft.enabled,
           minValid: draft.minValid,
           matchScore: draft.matchScore,
+          holdSeconds: draft.holdSeconds,
           rois: draft.rois,
         }),
       });
@@ -206,7 +211,7 @@ export function VehicleResetSettingsCard() {
       const needed = Number(data.minValid) || draft.minValid;
       setCheckNote(
         data.reset
-          ? `${valid} of ${draft.rois.length} spots match. This would reset the vehicle.`
+          ? `${valid} of ${draft.rois.length} spots match. They must stay green for ${draft.holdSeconds}s to reset.`
           : `${valid} of ${draft.rois.length} spots match. Need ${needed} to reset.`,
       );
     } catch (err) {
@@ -229,6 +234,7 @@ export function VehicleResetSettingsCard() {
           enabled: draft.enabled,
           minValid: draft.minValid,
           matchScore: draft.matchScore,
+          holdSeconds: draft.holdSeconds,
           rois: draft.rois,
         }),
       });
@@ -248,7 +254,7 @@ export function VehicleResetSettingsCard() {
   const summary = !settings.hasImage
     ? 'No floor image'
     : settings.enabled
-      ? `${settings.minValid} of ${settings.rois.length} spots · score ${settings.matchScore}`
+      ? `${settings.minValid} of ${settings.rois.length} spots · score ${settings.matchScore} · ${settings.holdSeconds}s`
       : 'Off';
   const aspect = draft.imageWidth && draft.imageHeight ? draft.imageWidth / draft.imageHeight : 1;
   const imageSrc =
@@ -319,6 +325,24 @@ export function VehicleResetSettingsCard() {
                           setDraft({
                             ...draft,
                             matchScore: Math.max(1, Math.min(100, Number(event.target.value) || 1)),
+                          })
+                        }
+                      />
+                    </label>
+                    <label className="vehicle-reset__min">
+                      Stay green (seconds)
+                      <input
+                        className="settings-input"
+                        type="number"
+                        min={0.5}
+                        max={30}
+                        step={0.5}
+                        value={draft.holdSeconds}
+                        title="Every required spot must stay green this long before the vehicle resets"
+                        onChange={(event) =>
+                          setDraft({
+                            ...draft,
+                            holdSeconds: Math.max(0.5, Math.min(30, Number(event.target.value) || 0.5)),
                           })
                         }
                       />

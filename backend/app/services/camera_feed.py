@@ -162,6 +162,10 @@ class CameraFeedService:
         # pylon Viewer would. Guarded by its own lock because conversion takes ~50 ms.
         self._result_lock = threading.Lock()
         self._result: Any = None
+        # The frame before `_result`. Released one grab later so a floor check can read
+        # the raw buffer without holding the grab lock, and without the buffer being freed
+        # on the very next frame.
+        self._prev_result: Any = None
         self._result_id = 0
         self._raw: Any = None
         self._frame_id = 0
@@ -244,9 +248,13 @@ class CameraFeedService:
         return frame_id, jpeg
 
     def preview_array(self) -> tuple[int, Any]:
-        """Small BGR preview for checks that must not run a full-frame convert."""
+        """Small BGR preview for checks that must not run a full-frame convert.
+
+        The lock is held only long enough to read the current frame. The shrink happens
+        after it is released, so the grab loop is not stuck copying 12 MB.
+        """
         with self._lock:
-            raw = None if self._raw is None else self._raw.copy()
+            raw = self._raw
             frame_id = self._frame_id
             pixel_format = self._info.get("pixelFormat", "")
         if raw is None:
@@ -276,14 +284,34 @@ class CameraFeedService:
         with self._lock:
             self._status = {"status": status, "message": message}
 
+    def _release_grab(self, grab: Any) -> None:
+        if grab is None:
+            return
+        try:
+            grab.Release()
+        except Exception:
+            pass
+
     def _keep_result(self, grab: Any, frame_id: int) -> None:
+        """Keep the newest grab, and the one before it. Release the one older than those.
+
+        The floor check reads the raw buffer after this lock is free. Freeing a grab on
+        the very next frame would pull that buffer out from under the read.
+        """
         with self._result_lock:
-            old, self._result, self._result_id = self._result, grab, frame_id
-        if old is not None:
-            old.Release()
+            older = self._prev_result
+            self._prev_result = self._result
+            self._result = grab
+            self._result_id = frame_id
+        self._release_grab(older)
 
     def _clear(self) -> None:
-        self._keep_result(None, self._result_id)
+        with self._result_lock:
+            current, previous = self._result, self._prev_result
+            self._result = None
+            self._prev_result = None
+        self._release_grab(current)
+        self._release_grab(previous)
         with self._lock:
             self._raw = None
             self._preview = (-1, None)
