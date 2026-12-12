@@ -49,6 +49,9 @@ RETRY_SECONDS = 2.0
 SETTINGS_POLL_SECONDS = 1.0
 FPS_WINDOW_SECONDS = 2.0
 PARAM_REQUEST_SECONDS = 5.0
+# No new frame for this long means the grab loop is blocked (often behind a capture
+# conversion, or a USB stall). StopGrabbing unblocks RetrieveResult so the camera reopens.
+STALL_SECONDS = 5.0
 
 
 class _ParamRequest:
@@ -154,6 +157,7 @@ class CameraFeedService:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._watch_thread: threading.Thread | None = None
         # Newest grab result, held so a capture can be converted with pylon exactly like
         # pylon Viewer would. Guarded by its own lock because conversion takes ~50 ms.
         self._result_lock = threading.Lock()
@@ -163,6 +167,8 @@ class CameraFeedService:
         self._frame_id = 0
         self._preview: tuple[int, bytes | None] = (-1, None)
         self._fps = 0.0
+        self._last_frame_at: float | None = None
+        self._grab_camera: Any = None
         self._devices: list[dict[str, str]] = []
         self._info: dict[str, Any] = {}
         self._status = {"status": "offline", "message": "Starting"}
@@ -178,6 +184,9 @@ class CameraFeedService:
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name="camera-usb", daemon=True)
         self._thread.start()
+        if self._watch_thread is None or not self._watch_thread.is_alive():
+            self._watch_thread = threading.Thread(target=self._watch, name="camera-watch", daemon=True)
+            self._watch_thread.start()
 
     def stop(self) -> None:
         self._stop.set()
@@ -198,11 +207,22 @@ class CameraFeedService:
             }
 
     def capture_frame(self) -> tuple[int, Any]:
-        """Newest frame at full resolution, converted to BGR by pylon. Only done on capture."""
+        """Newest frame at full resolution, converted to BGR by pylon. Only done on capture.
+
+        The grab result is detached before conversion. Convert can take ~50 ms and must not
+        run while this thread holds `_result_lock`, or the grab loop blocks in `_keep_result`
+        and the live feed stops while status still says online.
+        """
         with self._result_lock:
-            if self._result is None:
-                return self._result_id, None
-            return self._result_id, _converter().Convert(self._result).GetArray()
+            grab = self._result
+            frame_id = self._result_id
+            if grab is None:
+                return frame_id, None
+            self._result = None
+        try:
+            return frame_id, _converter().Convert(grab).GetArray()
+        finally:
+            grab.Release()
 
     def preview(self) -> tuple[int, bytes | None]:
         with self._lock:
@@ -258,6 +278,8 @@ class CameraFeedService:
             self._raw = None
             self._preview = (-1, None)
             self._fps = 0.0
+            self._last_frame_at = None
+            self._grab_camera = None
             self._info = {}
             self._open_camera = False
             requests, self._requests = self._requests, []
@@ -413,8 +435,32 @@ class CameraFeedService:
                     pass
             return None
 
+    def _watch(self) -> None:
+        """Reopen the camera when frames stop arriving but the status is still online."""
+        while not self._stop.wait(1.0):
+            with self._lock:
+                camera = self._grab_camera
+                last = self._last_frame_at
+                online = self._status.get("status") == "online"
+            if camera is None or last is None or not online:
+                continue
+            if time.monotonic() - last < STALL_SECONDS:
+                continue
+            print("Camera grab stalled; reopening", flush=True)
+            self._set_status("connecting", "Live feed stalled, reopening camera")
+            with self._lock:
+                self._last_frame_at = time.monotonic()
+            try:
+                if camera.IsGrabbing():
+                    camera.StopGrabbing()
+            except Exception as exc:
+                print(f"Camera reopen failed: {_short_error(exc)}", flush=True)
+
     def _grab(self, camera: Any, signature: tuple) -> None:
         camera.StartGrabbing(pylon.GrabStrategy_LatestImageOnly)
+        with self._lock:
+            self._grab_camera = camera
+            self._last_frame_at = time.monotonic()
         self._set_status("connecting", "Waiting for first frame")
 
         arrivals: deque[float] = deque()
@@ -434,6 +480,8 @@ class CameraFeedService:
             exposure_us = self._info.get("current", {}).get("exposureUs") or 0
             timeout_ms = int(max(1000, 3 * exposure_us / 1000))
             grab = camera.RetrieveResult(timeout_ms, pylon.TimeoutHandling_Return)
+            if not camera.IsGrabbing():
+                return
             if grab is None or not grab.IsValid():
                 continue
             if not grab.GrabSucceeded():
@@ -453,6 +501,7 @@ class CameraFeedService:
                 first = self._raw is None
                 self._raw = raw
                 self._frame_id = frame_id
+                self._last_frame_at = time.monotonic()
                 if len(arrivals) > 1:
                     self._fps = (len(arrivals) - 1) / (arrivals[-1] - arrivals[0])
             if first:

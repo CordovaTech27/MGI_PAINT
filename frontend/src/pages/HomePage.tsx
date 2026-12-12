@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PageBackground } from '../components/PageBackground';
 import { HeaderAction, useHeaderActions } from '../components/headerActions';
 import { useAuth } from '../context/AuthContext';
@@ -209,7 +209,24 @@ function useCameraStatus(token: string | null): CameraStatus | null {
 function LiveFeed({ token, status }: { token: string | null; status: CameraStatus | null }) {
   const [attempt, setAttempt] = useState(0);
   const [streamFailed, setStreamFailed] = useState(false);
+  const seenFrame = useRef({ id: -1, at: 0 });
   const online = status?.status === 'online';
+
+  // A stalled multipart stream does not fire img onError, so the panel stays black
+  // while status still says Live. Reconnect when the frame id stops advancing.
+  useEffect(() => {
+    if (!online) return;
+    const id = status?.frameId ?? 0;
+    const now = Date.now();
+    if (seenFrame.current.id !== id) {
+      seenFrame.current = { id, at: now };
+      return;
+    }
+    if (now - seenFrame.current.at >= 4000) {
+      seenFrame.current = { id, at: now };
+      setAttempt((value) => value + 1);
+    }
+  }, [online, status]);
 
   useEffect(() => {
     if (!streamFailed) return;
