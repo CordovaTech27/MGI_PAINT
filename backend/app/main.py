@@ -15,6 +15,7 @@ from app.services.colour.hook import start_colour_hook, stop_colour_hook
 from app.services.colour.masters import ensure_indexes as ensure_master_indexes
 from app.services.light import start_light_service, stop_light_service
 from app.services.plc import start_plc, stop_plc
+from app.services.vehicle_reset import start_vehicle_reset, stop_vehicle_reset
 from app.services.triggers import start_triggers
 from app.spa_static import SPAStaticFiles
 
@@ -29,7 +30,9 @@ async def lifespan(_app: FastAPI):
     start_colour_hook()
     start_triggers()
     start_plc()
+    start_vehicle_reset()
     yield
+    stop_vehicle_reset()
     stop_plc()
     stop_colour_hook()
     stop_camera_feed()

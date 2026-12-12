@@ -54,6 +54,22 @@ export interface PlcStatus {
   cycle: PlcCycle;
   /** True after a roof capture until the sensor reaches the empty/reset reading (~13000). */
   roofLockedUntilReset?: boolean;
+  /** Set when the empty-floor spots reset the cycle. */
+  vehicleReset?: { id: number; message: string; at: string } | null;
+  /** Live match of each empty-floor spot. Green when that spot is identified. */
+  resetSpots?: ResetSpotsStatus | null;
+}
+
+export interface ResetSpotSignal {
+  n: number;
+  identified: boolean;
+}
+
+export interface ResetSpotsStatus {
+  total: number;
+  identified: number;
+  minValid: number;
+  points: ResetSpotSignal[];
 }
 
 const EMPTY_POINT: TriggerPoint = { setpoint: null, tolMinus: 100, tolPlus: 100 };
@@ -99,6 +115,40 @@ export function parsePlcStatus(data: Record<string, unknown>): PlcStatus {
     average: typeof data.average === 'number' ? data.average : null,
     rateHz: num(data.rateHz, 0),
     settings: parsePlcSettings((data.settings ?? {}) as Record<string, unknown>),
+    vehicleReset: vehicleResetNotice(data.vehicleReset),
+    resetSpots: parseResetSpots(data.resetSpots),
+  };
+}
+
+function parseResetSpots(data: unknown): ResetSpotsStatus | null {
+  if (!data || typeof data !== 'object') return null;
+  const value = data as { minValid?: unknown; points?: unknown };
+  if (!Array.isArray(value.points)) return null;
+  const points = value.points.flatMap((item) => {
+    if (!item || typeof item !== 'object') return [];
+    const point = item as { n?: unknown; identified?: unknown };
+    const n = num(point.n, 0);
+    if (!n) return [];
+    return [{ n, identified: point.identified === true }];
+  });
+  if (!points.length) return null;
+  return {
+    total: points.length,
+    identified: points.filter((point) => point.identified).length,
+    minValid: num(value.minValid, 1),
+    points,
+  };
+}
+
+function vehicleResetNotice(data: unknown): PlcStatus['vehicleReset'] {
+  if (!data || typeof data !== 'object') return null;
+  const notice = data as { id?: unknown; message?: unknown; at?: unknown };
+  const id = num(notice.id, 0);
+  if (!id) return null;
+  return {
+    id,
+    message: typeof notice.message === 'string' && notice.message ? notice.message : 'Awaiting new vehicle.',
+    at: typeof notice.at === 'string' ? notice.at : '',
   };
 }
 

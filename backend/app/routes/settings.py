@@ -1,10 +1,11 @@
 from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from app.auth import get_current_user, require_admin
+from app.auth import get_current_user, get_user_header_or_query, require_admin
 from app.database import get_db
 from app.services.auth_settings import (
     AUTH_SETTINGS_ID,
@@ -279,4 +280,77 @@ def update_vehicle_models(body: VehicleModelsUpdate, admin: dict = Depends(requi
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"error": str(exc)}) from exc
     return {"models": saved}
+
+
+class VehicleResetRoi(BaseModel):
+    cx: float
+    cy: float
+    size: float
+
+
+class VehicleResetUpdate(BaseModel):
+    enabled: bool = False
+    minValid: int = Field(default=4, ge=1, le=12)
+    matchScore: int = Field(default=55, ge=1, le=100)
+    rois: list[VehicleResetRoi] = Field(default_factory=list, max_length=12)
+
+
+def _vehicle_reset_error(exc: ValueError) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"error": str(exc)})
+
+
+@router.get("/vehicle-reset")
+def get_vehicle_reset(_user: dict = Depends(get_current_user)):
+    from app.services.vehicle_reset import public_settings
+
+    return public_settings()
+
+
+@router.put("/vehicle-reset")
+def update_vehicle_reset(body: VehicleResetUpdate, admin: dict = Depends(require_admin)):
+    from app.services.vehicle_reset import save_settings
+
+    try:
+        return save_settings(
+            body.enabled,
+            body.minValid,
+            [roi.model_dump() for roi in body.rois],
+            admin["id"],
+            body.matchScore,
+        )
+    except ValueError as exc:
+        raise _vehicle_reset_error(exc) from exc
+
+
+@router.post("/vehicle-reset/check")
+def check_vehicle_reset(body: VehicleResetUpdate, _user: dict = Depends(get_current_user)):
+    from app.services.vehicle_reset import check_live
+
+    try:
+        return check_live([roi.model_dump() for roi in body.rois], body.minValid, body.matchScore)
+    except ValueError as exc:
+        raise _vehicle_reset_error(exc) from exc
+
+
+@router.post("/vehicle-reset/image")
+async def upload_vehicle_reset_image(request: Request, admin: dict = Depends(require_admin)):
+    from app.services.vehicle_reset import save_image
+
+    data = await request.body()
+    if len(data) > 40 * 1024 * 1024:
+        raise _vehicle_reset_error(ValueError("The image is larger than 40 MB."))
+    try:
+        return save_image(data)
+    except ValueError as exc:
+        raise _vehicle_reset_error(exc) from exc
+
+
+@router.get("/vehicle-reset/image")
+def get_vehicle_reset_image(_user: dict = Depends(get_user_header_or_query)):
+    from app.services.vehicle_reset import reference_path
+
+    path = reference_path()
+    if not path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"error": "No floor image"})
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})
 

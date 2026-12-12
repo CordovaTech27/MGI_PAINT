@@ -23,6 +23,7 @@ import { ColourSettingsCard } from './ColourSettingsCard';
 import { LightSettingsCard } from './LightSettingsCard';
 import { ModelsSettingsCard } from './ModelsSettingsCard';
 import { PlcSettingsCard } from './PlcSettingsCard';
+import { VehicleResetSettingsCard } from './VehicleResetSettingsCard';
 import {
   DEFAULT_GENERAL_SETTINGS,
   GENERAL_PATH_FIELDS,
@@ -332,6 +333,7 @@ export function SettingsPage() {
           <PlcSettingsCard />
           <ModelsSettingsCard />
           <LightSettingsCard />
+          <VehicleResetSettingsCard />
           <ColourSettingsCard />
           <section className="settings-panel">
             <h2 className="settings-panel__title">Security</h2>

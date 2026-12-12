@@ -243,6 +243,16 @@ class CameraFeedService:
                 self._preview = (frame_id, jpeg)
         return frame_id, jpeg
 
+    def preview_array(self) -> tuple[int, Any]:
+        """Small BGR preview for checks that must not run a full-frame convert."""
+        with self._lock:
+            raw = None if self._raw is None else self._raw.copy()
+            frame_id = self._frame_id
+            pixel_format = self._info.get("pixelFormat", "")
+        if raw is None:
+            return frame_id, None
+        return frame_id, _fast_preview(raw, pixel_format)
+
     def update_params(self, values: dict[str, Any]) -> dict[str, Any]:
         """Write features to the open camera and save the ones that took (None clears)."""
         once = {key for key in camera_params.AUTO_KEYS if values.get(key) == "Once"}
@@ -525,6 +535,10 @@ def camera_status() -> dict[str, Any]:
 
 def preview_jpeg() -> tuple[int, bytes | None]:
     return _service.preview()
+
+
+def preview_array() -> tuple[int, Any]:
+    return _service.preview_array()
 
 
 def capture_frame() -> tuple[int, Any]:

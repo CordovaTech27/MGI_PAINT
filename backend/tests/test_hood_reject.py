@@ -1,8 +1,7 @@
-"""Hood reject gallery helpers, and PLC second-hood / new-vehicle cycle reset."""
+"""Hood reject gallery helpers, and one hood capture per vehicle until reset."""
 
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -111,9 +110,9 @@ class HoodRejectTriggerTests(unittest.TestCase):
         submit.assert_called_once()
 
 
-class PlcSecondHoodResetsCycleTests(unittest.TestCase):
-    def test_second_hood_while_waiting_for_roof_starts_new_cycle(self):
-        """Back counted as hood, then next car's hood: reset and capture hood again."""
+class PlcOneHoodUntilResetTests(unittest.TestCase):
+    def test_a_second_hood_does_not_capture_until_reset(self):
+        """Hood is once for this vehicle. Another hood reading stays ignored."""
         from app.services import plc
         from app.services.plc_settings import serialize_plc_settings
 
@@ -157,25 +156,19 @@ class PlcSecondHoodResetsCycleTests(unittest.TestCase):
             self.assertEqual(fired, ["hood"])
             self.assertIsNotNone(svc._cycle["points"]["hood"]["captured"])
             self.assertIn("roof", svc._cycle["message"].lower())
-            # Still in hood band: must not treat as new vehicle yet.
+            # Still in the hood band, or leaving and coming back: this vehicle already has its hood.
             for _ in range(10):
+                svc._sample(500.0, settings)
+                svc.wait_fires()
+            for _ in range(2):
+                svc._sample(100.0, settings)
+                svc.wait_fires()
+            for _ in range(5):
                 svc._sample(500.0, settings)
                 svc.wait_fires()
             self.assertEqual(fired, ["hood"])
             self.assertEqual(svc._cycle["values"]["vin"], first_vin)
-            # Leave hood band (car gone / gap), then next hood = new vehicle.
-            for _ in range(2):
-                svc._sample(100.0, settings)
-                svc.wait_fires()
-            self.assertFalse(svc._cycle["points"]["hood"]["needExit"])
-            time.sleep(0.05)
-            for _ in range(3):
-                svc._sample(500.0, settings)
-                svc.wait_fires()
-            self.assertEqual(fired, ["hood", "hood"])
-            self.assertNotEqual(vins[1], first_vin)
             self.assertIsNone(svc._cycle["points"]["roof"]["captured"])
-            self.assertIn("roof", svc._cycle["message"].lower())
 
 
 if __name__ == "__main__":

@@ -15,12 +15,11 @@ sensor reads beyond the hood range on the side away from the roof (the empty-sta
 `stableSamples` samples in a row, so a vehicle already standing at the sensor when the app starts
 is not captured twice.
 
-Sequence per vehicle: **hood → roof → sensor ≥ 13000 → wait for hood again**.
-After hood is taken, the cycle waits for roof (a ≥13000 spike will not wipe hood).
-If a **second hood** arrives while still waiting for roof (e.g. back-side counted as hood, then the
-next car's real hood), the cycle is reset and that hood starts a new vehicle — then roof is expected.
-After roof is taken, further roof hits are ignored until ≥13000 (roof → sunroof → roof).
-Only then does the next cycle arm, and it waits for hood first — never roof alone.
+Sequence per vehicle: **hood once → roof once → wait → empty-floor reset → hood again**.
+After hood is taken, further hood readings are ignored and the cycle only looks for roof.
+After roof is taken, the distance reading does not start the next hood. Both points stay
+done until the empty-floor reset. That reset clears hood and roof no matter what was
+captured, then waits for hood.
 """
 
 import random
@@ -87,23 +86,6 @@ def _waiting_message(points: list[str]) -> str:
     return "Waiting"
 
 
-def _reset_points(cycle: dict[str, Any], points: list[str]) -> bool:
-    """Clear hood/roof capture state. Returns True if anything had progressed."""
-    progressed = False
-    for name in TRIGGER_POINTS:
-        state = cycle["points"][name]
-        if state["captured"] is not None or state["count"] > 0 or state["error"] or state.get("capturing"):
-            progressed = True
-        state["count"] = 0
-        state["captured"] = None
-        state["error"] = None
-        state["capturing"] = False
-        state["needExit"] = False
-    if points:
-        cycle["message"] = _waiting_message(points)
-    return progressed
-
-
 def _hood_ready(cycle: dict[str, Any], settings: dict[str, Any]) -> bool:
     """Hood is done or mid-capture, so roof may start counting."""
     if settings["points"]["hood"]["setpoint"] is None:
@@ -163,6 +145,7 @@ class PlcService:
         # After a successful roof capture, ignore roof (and delay re-arm) until sensor >= reset.
         self._roof_locked_until_reset = False
         self._fire_threads: list[threading.Thread] = []
+        self._vehicle_reset = {"id": 0, "message": "", "at": None}
 
     # ── lifecycle ──
 
@@ -194,7 +177,7 @@ class PlcService:
                 if len(self._arrivals) > 1 and self._arrivals[-1] > self._arrivals[0]
                 else 0.0
             )
-            return {
+            payload = {
                 **self._connection,
                 "ip": settings["ip"],
                 "tag": settings["tag"],
@@ -205,7 +188,12 @@ class PlcService:
                 "settings": settings,
                 "cycle": deepcopy(self._cycle),
                 "roofLockedUntilReset": self._roof_locked_until_reset,
+                "vehicleReset": dict(self._vehicle_reset) if self._vehicle_reset.get("id") else None,
             }
+        from app.services.vehicle_reset import spot_status
+
+        payload["resetSpots"] = spot_status()
+        return payload
 
     def reset_triggers(self) -> dict[str, Any]:
         """Manual reset: clear hood/roof captures and roof lock, then wait for hood again."""
@@ -220,6 +208,40 @@ class PlcService:
                 self._cycle = _idle_cycle("Calibrate the hood and roof triggers in Settings → PLC to start")
             print("PLC manual reset: hood and roof cleared, waiting for hood", flush=True)
         return self.status()
+
+    def cycle_flags(self) -> dict[str, bool]:
+        """Whether a hood or roof is saved, and whether a capture is still in progress."""
+        with self._lock:
+            points = self._cycle["points"]
+            return {
+                "busy": _capture_busy(self._cycle),
+                "captured": any(points[name].get("captured") for name in TRIGGER_POINTS),
+            }
+
+    def note_vehicle_reset(self) -> bool:
+        """Empty-floor reset: clear hood and roof no matter what, then wait for hood.
+
+        A capture that is still saving is dropped with the old cycle. The message stays
+        until the next hood capture replaces it.
+        """
+        with self._lock:
+            settings = self._settings or read_plc_settings()
+            calibrated = _calibrated(settings)
+            self._roof_locked_until_reset = False
+            # A new vehicle: do not keep the VIN from the cycle that just finished.
+            values = _sample_values()
+            if calibrated:
+                self._arm_locked(values, calibrated)
+            else:
+                self._cycle = _idle_cycle("Awaiting new vehicle.")
+            self._cycle["message"] = "Awaiting new vehicle."
+            self._vehicle_reset = {
+                "id": int(self._vehicle_reset.get("id") or 0) + 1,
+                "message": "Awaiting new vehicle.",
+                "at": _now(),
+            }
+            print("Vehicle reset: floor pattern seen, awaiting new vehicle", flush=True)
+            return True
 
     def _arm_locked(self, values: dict[str, Any], points: list[str]) -> None:
         self._cycle = {
@@ -322,42 +344,8 @@ class PlcService:
 
             cycle = self._cycle
             calibrated = _calibrated(settings)
-
-            # Empty / far reading: unlock roof after a finished pass, or clear a cycle that
-            # has not taken hood yet. Once hood is captured, stay on "waiting for roof" —
-            # do not wipe hood and go back to "Waiting for hood" (stray ≥13000 spikes).
-            if value >= STATION_RESET_VALUE and not _capture_busy(cycle):
-                if self._roof_locked_until_reset:
-                    self._roof_locked_until_reset = False
-                    print(
-                        f"PLC sensor {value:g} >= {STATION_RESET_VALUE:g}: roof unlocked for next pass",
-                        flush=True,
-                    )
-                hood_done = _hood_ready(cycle, settings)
-                roof_done = (
-                    cycle["points"]["roof"]["captured"] is not None
-                    or bool(cycle["points"]["roof"].get("capturing"))
-                )
-                mid_cycle_after_hood = cycle["armed"] and hood_done and not roof_done
-                if mid_cycle_after_hood:
-                    if "roof" not in (cycle.get("message") or "").lower():
-                        cycle["message"] = "Hood captured. Waiting for roof"
-                elif cycle["armed"] and _reset_points(cycle, calibrated):
-                    print(
-                        f"PLC sensor {value:g} >= {STATION_RESET_VALUE:g}: "
-                        "hood and roof reset, awaiting again",
-                        flush=True,
-                    )
-
             hood_ready = _hood_ready(cycle, settings)
             roof_point = cycle["points"]["roof"]
-            roof_pending = (
-                cycle["armed"]
-                and hood_ready
-                and roof_point["captured"] is None
-                and not roof_point.get("capturing")
-                and settings["points"]["roof"]["setpoint"] is not None
-            )
 
             for name in TRIGGER_POINTS:
                 point = settings["points"][name]
@@ -372,34 +360,9 @@ class PlcService:
                 if name == "roof" and not hood_ready:
                     state["count"] = 0
                     continue
-                # Hood already taken, still waiting for roof: a second hood band means a new
-                # vehicle (e.g. prior shot was the back). Leave the band once, then re-enter
-                # to reset the cycle and capture hood again.
-                if name == "hood" and state["captured"] and roof_pending and not state.get("capturing"):
-                    if state.get("needExit"):
-                        state["count"] = 0
-                        if not inside:
-                            state["needExit"] = False
-                        continue
-                    state["count"] = state["count"] + 1 if inside else 0
-                    if state["count"] >= settings["stableSamples"]:
-                        print(
-                            "PLC second hood while waiting for roof: "
-                            "resetting cycle for new vehicle",
-                            flush=True,
-                        )
-                        self._roof_locked_until_reset = False
-                        self._arm_locked(_sample_values(), calibrated)
-                        cycle = self._cycle
-                        hood_state = cycle["points"]["hood"]
-                        hood_state["capturing"] = True
-                        hood_state["count"] = 0
-                        hood_state["error"] = None
-                        hood_state["needExit"] = False
-                        cycle["message"] = "Hood capturing. Waiting for roof"
-                        hood_ready = True
-                        roof_pending = False
-                        due.append("hood")
+                # Hood is once per vehicle. A later hood reading stays ignored until reset.
+                if name == "hood" and (state["captured"] or roof_point["captured"] or self._roof_locked_until_reset):
+                    state["count"] = 0
                     continue
                 if (
                     not cycle["armed"]
@@ -409,8 +372,8 @@ class PlcService:
                 ):
                     state["count"] = 0
                     continue
-                # After hood capture, wait until the reading leaves the band before a
-                # second-hood / new-vehicle count can start (see branch above).
+                # A point that just fired must leave its band before it can count again.
+                # Hood does not use this to start another hood; reset clears the capture.
                 if state.get("needExit"):
                     state["count"] = 0
                     if inside:
@@ -428,20 +391,22 @@ class PlcService:
                         hood_ready = True
 
             waiting = cycle["waitingClear"] or cycle["id"] is None  # after a vehicle, or at startup
+            roof_held = self._roof_locked_until_reset or cycle["points"]["roof"]["captured"] is not None
             if not cycle["armed"] and cycle["id"] is None and not calibrated:
                 # nothing can run yet: say why, so an idle station is never a mystery
                 cycle["message"] = "Calibrate the hood and roof triggers in Settings → PLC to start"
-            if not cycle["armed"] and waiting and calibrated:
+            if roof_held:
+                # Hood and roof are done. Distance must not start the next hood.
+                cycle["armed"] = False
+                cycle["waitingClear"] = True
+                cycle["clearCount"] = 0
+                cycle["message"] = "Roof captured. Waiting for reset"
+            elif not cycle["armed"] and waiting and calibrated:
                 if not cycle["waitingClear"]:
                     cycle["waitingClear"] = True
                     cycle["message"] = "Auto: next cycle starts when the station is clear"
-                # After a roof shot, only the far/reset reading may start the next cycle.
-                clear = (
-                    value >= STATION_RESET_VALUE
-                    if self._roof_locked_until_reset
-                    else _station_clear(value, settings)
-                )
-                cycle["clearCount"] = cycle["clearCount"] + 1 if clear else 0
+                # Only a cycle that has not taken a roof may arm from a clear station.
+                cycle["clearCount"] = cycle["clearCount"] + 1 if _station_clear(value, settings) else 0
                 if cycle["clearCount"] >= settings["stableSamples"]:
                     self._arm_locked(_sample_values(), calibrated)
                     cycle = self._cycle
@@ -495,12 +460,10 @@ class PlcService:
                     self._cycle["message"] = f"{name.capitalize()} capture failed: {error}. Retrying"
                 return
             state["error"] = None
-            # After hood, require leaving the band so a re-entry can mean a new vehicle.
-            state["needExit"] = name == "hood"
+            state["needExit"] = False
             state["captured"] = {"id": record["id"], "at": _now()}
             if name == "roof":
                 self._roof_locked_until_reset = True
-                state["needExit"] = False
             if not self._cycle["armed"]:
                 return
             remaining = [
@@ -515,7 +478,7 @@ class PlcService:
                 self._cycle["armed"] = False
                 self._cycle["waitingClear"] = True
                 self._cycle["clearCount"] = 0
-                self._cycle["message"] = "Cycle complete. Next cycle starts when the vehicle has left"
+                self._cycle["message"] = "Roof captured. Waiting for reset"
         print(f"PLC {name} trigger fired: inspection {record['id']}", flush=True)
 
 
@@ -541,4 +504,12 @@ def current_distance() -> float | None:
 
 def reset_plc_triggers() -> dict[str, Any]:
     return _service.reset_triggers()
+
+
+def cycle_flags() -> dict[str, bool]:
+    return _service.cycle_flags()
+
+
+def note_vehicle_reset() -> bool:
+    return _service.note_vehicle_reset()
 

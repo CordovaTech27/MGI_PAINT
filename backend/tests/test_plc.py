@@ -131,15 +131,17 @@ class AutoTriggerTests(unittest.TestCase):
             feed(svc, settings, ROOF, 3)
         self.assertEqual(fired, ["hood", "roof"])
         first_vin = svc._cycle["values"]["vin"]
-        # both images taken: the cycle ends; next cycle needs the far/reset reading (after roof)
+        # both images taken: stay there. Distance must not start the next hood.
         self.assertFalse(svc._cycle["armed"])
-        feed(svc, settings, BETWEEN, 10)  # a car still in front of the sensor: no new cycle
+        feed(svc, settings, BETWEEN, 10)
+        feed(svc, settings, plc.STATION_RESET_VALUE, 5)
         self.assertFalse(svc._cycle["armed"])
-        time.sleep(0.05)  # the Windows clock ticks about every 15 ms; real cycles are seconds apart
-        feed(svc, settings, plc.STATION_RESET_VALUE, 3)
+        self.assertEqual(svc._cycle["values"]["vin"], first_vin)
+        self.assertIn("reset", svc._cycle["message"].lower())
+        svc.note_vehicle_reset()
         self.assertTrue(svc._cycle["armed"])
         self.assertNotEqual(svc._cycle["values"]["vin"], first_vin)
-        self.assertIn("hood", svc._cycle["message"].lower())
+        self.assertIn("awaiting new vehicle", svc._cycle["message"].lower())
 
     def test_a_vehicle_already_standing_there_at_startup_is_not_captured(self):
         svc, settings = service()
@@ -211,20 +213,62 @@ class AutoTriggerTests(unittest.TestCase):
             # Sunroof / second roof peak while still mid-station: must not fire roof again
             feed(svc, settings, ROOF, 10)
             self.assertEqual(fired, ["hood", "roof"])
-            # Ordinary clear must not re-arm after a roof shot
+            # Distance, including the far reading, must not start the next hood.
             feed(svc, settings, CLEAR, 10)
+            feed(svc, settings, plc.STATION_RESET_VALUE, 5)
             self.assertFalse(svc._cycle["armed"])
-            # Only the far/reset reading unlocks and allows the next cycle — then hood first, not roof
+            self.assertTrue(svc._roof_locked_until_reset)
+            self.assertIn("reset", svc._cycle["message"].lower())
             time.sleep(0.05)
-            feed(svc, settings, plc.STATION_RESET_VALUE, 3)
+            svc.note_vehicle_reset()
             self.assertFalse(svc._roof_locked_until_reset)
             self.assertTrue(svc._cycle["armed"])
-            self.assertIn("hood", svc._cycle["message"].lower())
+            self.assertIn("awaiting new vehicle", svc._cycle["message"].lower())
             feed(svc, settings, ROOF, 10)
             self.assertEqual(fired, ["hood", "roof"])  # roof alone must not fire
             feed(svc, settings, HOOD, 3)
             feed(svc, settings, ROOF, 3)
             self.assertEqual(fired, ["hood", "roof", "hood", "roof"])
+
+    def test_a_second_hood_does_not_capture_until_reset(self):
+        svc, settings = service()
+        feed(svc, settings, CLEAR, 3)
+        fired: list[str] = []
+
+        def fake_fire(cycle_id, name, values, s):
+            fired.append(name)
+            with svc._lock:
+                point = svc._cycle["points"][name]
+                point["capturing"] = False
+                point["captured"] = {"id": f"{name}-{len(fired)}", "at": "now"}
+                point["count"] = 0
+                if name == "roof":
+                    svc._roof_locked_until_reset = True
+                    svc._cycle["armed"] = False
+                    svc._cycle["waitingClear"] = True
+                    svc._cycle["message"] = "Roof captured. Waiting for reset"
+                else:
+                    svc._cycle["message"] = "Hood captured. Waiting for roof"
+
+        with mock.patch.object(svc, "_fire", fake_fire):
+            feed(svc, settings, HOOD, 3)
+            feed(svc, settings, HOOD, 8)
+            feed(svc, settings, BETWEEN, 3)
+            feed(svc, settings, HOOD, 8)
+            self.assertEqual(fired, ["hood"])
+            self.assertIsNotNone(svc._cycle["points"]["hood"]["captured"])
+            feed(svc, settings, ROOF, 3)
+            self.assertEqual(fired, ["hood", "roof"])
+            feed(svc, settings, HOOD, 8)
+            feed(svc, settings, ROOF, 8)
+            self.assertEqual(fired, ["hood", "roof"])
+            self.assertIn("reset", svc._cycle["message"].lower())
+            svc.note_vehicle_reset()
+            self.assertIsNone(svc._cycle["points"]["hood"]["captured"])
+            self.assertIsNone(svc._cycle["points"]["roof"]["captured"])
+            self.assertIn("awaiting new vehicle", svc._cycle["message"].lower())
+            feed(svc, settings, HOOD, 3)
+            self.assertEqual(fired, ["hood", "roof", "hood"])
 
     def test_roof_does_not_fire_before_hood(self):
         svc, settings = service()

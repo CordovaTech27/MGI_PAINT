@@ -160,7 +160,7 @@ function PlcPanel({ status, token }: { status: PlcStatus | null; token: string |
                 : point?.error && cycle?.armed
                   ? point.error
                   : status?.roofLockedUntilReset && name === 'roof'
-                    ? 'Locked until sensor ≥ 13000'
+                    ? 'Waiting for reset'
                     : name === 'roof' && cycle?.armed && settings?.points.hood.setpoint != null && !hoodReady
                       ? 'After hood'
                       : cycle?.armed
@@ -179,6 +179,33 @@ function PlcPanel({ status, token }: { status: PlcStatus | null; token: string |
         })}
       </div>
       <span className="home-plc__message">{cycle?.message || ''}</span>
+    </section>
+  );
+}
+
+function ResetPointsCard({ status }: { status: PlcStatus | null }) {
+  const spots = status?.resetSpots;
+  if (!spots || spots.total === 0) return null;
+  return (
+    <section className="glass-panel home-reset-spots">
+      <div className="home-reset-spots__header">
+        <h2 className="panel-title">Reset points</h2>
+        <span className="home-reset-spots__count">
+          {spots.identified} of {spots.total} identified
+        </span>
+      </div>
+      <div className="home-reset-spots__signals">
+        {spots.points.map((point) => (
+          <div
+            key={point.n}
+            className={`home-reset-spots__signal${point.identified ? ' home-reset-spots__signal--on' : ''}`}
+            title={point.identified ? `Point ${point.n} identified` : `Point ${point.n} not identified`}
+          >
+            <span className="home-reset-spots__lamp" />
+            <span className="home-reset-spots__number">{point.n}</span>
+          </div>
+        ))}
+      </div>
     </section>
   );
 }
@@ -427,6 +454,27 @@ export function HomePage() {
   const [capturing, setCapturing] = useState(false);
   const [triggerError, setTriggerError] = useState('');
   const plc = usePlcStatus(token);
+  const resetSeen = useRef<number | null>(null);
+  const plcLoaded = plc !== null;
+  const resetId = plc?.vehicleReset?.id ?? 0;
+  const resetMessage = plc?.vehicleReset?.message || 'Awaiting new vehicle.';
+  const [resetToast, setResetToast] = useState<string | null>(null);
+  useEffect(() => {
+    // The first status after open already includes the last reset. Record it
+    // and stay quiet. Toast only when a new reset arrives while this page is open.
+    if (!plcLoaded) return;
+    if (resetSeen.current === null) {
+      resetSeen.current = resetId;
+      return;
+    }
+    if (resetId === resetSeen.current) return;
+    const previous = resetSeen.current;
+    resetSeen.current = resetId;
+    if (resetId <= previous) return;
+    setResetToast(resetMessage);
+    const timer = window.setTimeout(() => setResetToast(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [plcLoaded, resetId, resetMessage]);
 
   const latest = triggers?.latest ?? null;
   const capture = latest?.image ?? null;
@@ -516,6 +564,7 @@ export function HomePage() {
 
   return (
     <PageBackground>
+      {resetToast ? <div className="home-reset-toast">{resetToast}</div> : null}
       <div className="home-dashboard">
         <section className="glass-panel home-live">
           <div className="home-live__frames">
@@ -564,6 +613,7 @@ export function HomePage() {
           </section>
 
           <PlcPanel status={plc} token={token} />
+          <ResetPointsCard status={plc} />
 
           <section className="glass-panel home-results">
             <h2 className="panel-title">Results</h2>
