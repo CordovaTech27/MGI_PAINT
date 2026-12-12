@@ -1,0 +1,14 @@
+node_modules/
+.env
+.env.*
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+backend/build/
+backend/dist/
+frontend/dist/
+backend/data/
+backend/browser-profile/
+release/
+*.log

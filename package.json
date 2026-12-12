@@ -1,0 +1,17 @@
+{
+  "name": "mg-paint",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev:backend": "py -3.10 -m uvicorn app.main:app --app-dir backend --reload --reload-dir backend/app --reload-delay 2 --host 0.0.0.0 --port 3001 --timeout-graceful-shutdown 3",
+    "stop:backend": "powershell -ExecutionPolicy Bypass -File scripts/stop-port-3001.ps1",
+    "dev:frontend": "npm run dev --prefix frontend",
+    "install:all": "py -3.10 -m pip install -r backend/requirements.txt && npm install --prefix frontend",
+    "install:build": "py -3.10 -m pip install -r backend/requirements-build.txt",
+    "build": "npm run build:backend",
+    "build:frontend": "npm run build --prefix frontend",
+    "build:backend": "powershell -ExecutionPolicy Bypass -File scripts/build-backend.ps1",
+    "build:thin": "powershell -ExecutionPolicy Bypass -File scripts/build-thin.ps1",
+    "start": "py -3.10 backend/run_server.py"
+  }
+}

@@ -1,0 +1,17 @@
+.app-footer {
+  text-align: center;
+  font-size: 11px;
+  color: #666;
+  letter-spacing: 0.2px;
+}
+
+.app-footer--login {
+  margin-top: 24px;
+}
+
+.app-footer--sidebar {
+  padding-top: 12px;
+  margin-top: 12px;
+  text-align: left;
+  line-height: 1.4;
+}

@@ -1,0 +1,129 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+/*
+  Target kiosk: Panasonic LH-32SL5ND 32" portrait = 1080 × 1920.
+  Landscape laptop (dev) keeps base tokens; portrait upgrades spacing/type.
+*/
+:root {
+  --app-header-offset: 100px;
+  --app-page-pad-x: 24px;
+  --app-page-pad-bottom: 16px;
+  --app-touch-min: 44px;
+  --app-font-ui: 14px;
+  --app-radius-panel: 12px;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  background: #0a0a0a;
+  color: #ffffff;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Portrait / tall signage (32" rotated → ~1080 wide) */
+@media (orientation: portrait), (max-aspect-ratio: 3/4) {
+  :root {
+    --app-header-offset: clamp(96px, 12vh, 140px);
+    --app-page-pad-x: clamp(20px, 3.5vw, 40px);
+    --app-page-pad-bottom: clamp(20px, 3vh, 40px);
+    --app-touch-min: 48px;
+    --app-font-ui: 15px;
+  }
+}
+
+/* Exact-ish 32" FHD portrait band */
+@media (orientation: portrait) and (min-width: 1000px) and (max-width: 1200px) {
+  :root {
+    --app-header-offset: 120px;
+    --app-page-pad-x: 32px;
+    --app-page-pad-bottom: 28px;
+    --app-font-ui: 16px;
+  }
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+  border: none;
+  background: none;
+}
+
+input {
+  font-family: inherit;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #1a1a1a;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #c8102e;
+  border-radius: 3px;
+}
+
+.mg-logo-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #ffffff;
+  border-radius: 12px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+  flex-shrink: 0;
+}
+
+.mg-logo-badge--sm {
+  width: 44px;
+  height: 44px;
+  padding: 6px;
+  border-radius: 10px;
+}
+
+.mg-logo-badge--md {
+  width: 80px;
+  height: 80px;
+  padding: 14px;
+  border-radius: 18px;
+}
+
+.mg-logo-badge--lg {
+  width: 96px;
+  height: 96px;
+  padding: 16px;
+  border-radius: 20px;
+  margin-bottom: 16px;
+}
+
+.mg-logo-badge--xl {
+  width: 88px;
+  height: 88px;
+  padding: 16px;
+  border-radius: 22px;
+}
+
+.mg-logo {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}

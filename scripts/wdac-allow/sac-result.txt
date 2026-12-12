@@ -1,0 +1,2 @@
+BEFORE=1 AFTER=2 (0=Off 1=Enforce 2=Evaluation)
+CiToolExit=-1

@@ -1,0 +1,106 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<SiPolicy xmlns="urn:schemas-microsoft-com:sipolicy" PolicyType="Base Policy">
+  <VersionEx>10.0.0.0</VersionEx>
+  <PlatformID>{2E07F7E4-194C-4D20-B7C9-6F44A6C5A234}</PlatformID>
+  <Rules>
+    <Rule>
+      <Option>Enabled:Unsigned System Integrity Policy</Option>
+    </Rule>
+    <Rule>
+      <Option>Enabled:Advanced Boot Options Menu</Option>
+    </Rule>
+    <Rule>
+      <Option>Required:Enforce Store Applications</Option>
+    </Rule>
+    <Rule>
+      <Option>Enabled:UMCI</Option>
+    </Rule>
+    <Rule>
+      <Option>Enabled:Allow Supplemental Policies</Option>
+    </Rule>
+  </Rules>
+  <!--EKUS-->
+  <EKUs />
+  <!--File Rules-->
+  <FileRules>
+    <Allow ID="ID_ALLOW_A_1" FriendlyName="C:\Users\ADMIN\AppData\Local\Programs\Python\Python311\Lib\site-packages\pypylon\_pylon.pyd Hash Sha1" Hash="3F5AA66505FCA2C816056AC59B6A3DF939F7913B" />
+    <Allow ID="ID_ALLOW_A_2" FriendlyName="C:\Users\ADMIN\AppData\Local\Programs\Python\Python311\Lib\site-packages\pypylon\_pylon.pyd Hash Sha256" Hash="D9A44D3A7D38C4F5CE640E30DEF37E53FBF79CC47E7C4C1BA4E2BA8E7AFE0516" />
+    <Allow ID="ID_ALLOW_A_3" FriendlyName="C:\Users\ADMIN\AppData\Local\Programs\Python\Python311\Lib\site-packages\pypylon\_pylon.pyd Hash Page Sha1" Hash="7B35662AE53287128EA2F6878DABF710956DF101" />
+    <Allow ID="ID_ALLOW_A_4" FriendlyName="C:\Users\ADMIN\AppData\Local\Programs\Python\Python311\Lib\site-packages\pypylon\_pylon.pyd Hash Page Sha256" Hash="A8A4E43DE412199BD6DF54CF060E5E94A11B6185EE28B0444E96D5221A09ACF8" />
+    <Allow ID="ID_ALLOW_A_5" FriendlyName="C:\Users\ADMIN\AppData\Local\Programs\Python\Python311\Lib\site-packages\pypylon\_genicam.pyd Hash Sha1" Hash="DC32862914065BC2737A08DC3D482C141811D428" />
+    <Allow ID="ID_ALLOW_A_6" FriendlyName="C:\Users\ADMIN\AppData\Local\Programs\Python\Python311\Lib\site-packages\pypylon\_genicam.pyd Hash Sha256" Hash="805132A67D1D6FBE19A02FCB57A8439A8A1C3FB2B6A0CFBECB3FD2E718CC18D5" />
+    <Allow ID="ID_ALLOW_A_7" FriendlyName="C:\Users\ADMIN\AppData\Local\Programs\Python\Python311\Lib\site-packages\pypylon\_genicam.pyd Hash Page Sha1" Hash="8FFD85C65970EADE5CAFC3F2E37A5F265F440F7C" />
+    <Allow ID="ID_ALLOW_A_8" FriendlyName="C:\Users\ADMIN\AppData\Local\Programs\Python\Python311\Lib\site-packages\pypylon\_genicam.pyd Hash Page Sha256" Hash="7E0E0FA1E1BB70E7B2EA9ECD5F510C4D2A0D59356C29418699CD8C70D9ABF4B1" />
+    <Allow ID="ID_ALLOW_A_9" FriendlyName="C:\Users\ADMIN\AppData\Local\Programs\Python\Python311\Lib\site-packages\genicam\_genapi.pyd Hash Sha1" Hash="F3D338F2E73CE0CF5F7A6BE655A964C22C57FE34" />
+    <Allow ID="ID_ALLOW_A_A" FriendlyName="C:\Users\ADMIN\AppData\Local\Programs\Python\Python311\Lib\site-packages\genicam\_genapi.pyd Hash Sha256" Hash="D4C97EC1124E342C72E73123B3AD28DA375B95D3B3B122E5D3DD8CE97190FA6F" />
+    <Allow ID="ID_ALLOW_A_B" FriendlyName="C:\Users\ADMIN\AppData\Local\Programs\Python\Python311\Lib\site-packages\genicam\_genapi.pyd Hash Page Sha1" Hash="29F299878CCC53A086E51C365DFC0A7D6020578A" />
+    <Allow ID="ID_ALLOW_A_C" FriendlyName="C:\Users\ADMIN\AppData\Local\Programs\Python\Python311\Lib\site-packages\genicam\_genapi.pyd Hash Page Sha256" Hash="6857D7C0E10C5F59483C5CE52DD7EF9AAA4CCB0C44C2493156079D7B66310FEC" />
+    <Allow ID="ID_ALLOW_A_D" FriendlyName="C:\MG-PAINT\release\MG-Paint\MG-Paint-Backend.exe Hash Sha1" Hash="A911254322A171B572447B86FB0B231081CC19AC" />
+    <Allow ID="ID_ALLOW_A_E" FriendlyName="C:\MG-PAINT\release\MG-Paint\MG-Paint-Backend.exe Hash Sha256" Hash="D7E30E74FFD521FC0C1C2DC95278B5DB6D840C3C6753169430BA042D707B7CCD" />
+    <Allow ID="ID_ALLOW_A_F" FriendlyName="C:\MG-PAINT\release\MG-Paint\MG-Paint-Backend.exe Hash Page Sha1" Hash="2B067675EB2A50049EFB46F9751FEA8DCB84232E" />
+    <Allow ID="ID_ALLOW_A_10" FriendlyName="C:\MG-PAINT\release\MG-Paint\MG-Paint-Backend.exe Hash Page Sha256" Hash="F8A53AC9F75BAEAD0FFF556AFF850AAB833AC00E6E021333CC6837377B0A59C8" />
+    <Allow ID="ID_ALLOW_A_11" FriendlyName="c:\MG-PAINT-V2\MG-PAINT\MGI_Paint\release\MG-Paint\MG-Paint-Backend.exe Hash Sha1" Hash="7A4D4F316C4CE092D5950E93FF1EE6DF0AE50D13" />
+    <Allow ID="ID_ALLOW_A_12" FriendlyName="c:\MG-PAINT-V2\MG-PAINT\MGI_Paint\release\MG-Paint\MG-Paint-Backend.exe Hash Sha256" Hash="005D5676F15307C0F96077D6467121D548208FF7B115EA375F44E9BDCD5847E7" />
+    <Allow ID="ID_ALLOW_A_13" FriendlyName="c:\MG-PAINT-V2\MG-PAINT\MGI_Paint\release\MG-Paint\MG-Paint-Backend.exe Hash Page Sha1" Hash="EA02B74B18E272AB2DB245F65F821098DAAFE674" />
+    <Allow ID="ID_ALLOW_A_14" FriendlyName="c:\MG-PAINT-V2\MG-PAINT\MGI_Paint\release\MG-Paint\MG-Paint-Backend.exe Hash Page Sha256" Hash="7F19F234E41AA823BDCD39AE8956049AE2ADDBE3FFCDFD3A6E63380000ABBD01" />
+    <Allow ID="ID_ALLOW_A_15" FriendlyName="C:\Users\ADMIN\AppData\Local\Programs\Python\Python311\Lib\site-packages\pypylon\_pylondataprocessing.pyd Hash Sha1" Hash="7D05812F33B1DFE63BB00CD91CB576AD7AA220FF" />
+    <Allow ID="ID_ALLOW_A_16" FriendlyName="C:\Users\ADMIN\AppData\Local\Programs\Python\Python311\Lib\site-packages\pypylon\_pylondataprocessing.pyd Hash Sha256" Hash="6D95A665EF831435E88B9B760B3F6803EF4C24AC2402DFF94DED51E6084E613F" />
+    <Allow ID="ID_ALLOW_A_17" FriendlyName="C:\Users\ADMIN\AppData\Local\Programs\Python\Python311\Lib\site-packages\pypylon\_pylondataprocessing.pyd Hash Page Sha1" Hash="13000DF8584F68D04D2D2FBFBE8DC3A56CE1795A" />
+    <Allow ID="ID_ALLOW_A_18" FriendlyName="C:\Users\ADMIN\AppData\Local\Programs\Python\Python311\Lib\site-packages\pypylon\_pylondataprocessing.pyd Hash Page Sha256" Hash="1EF5908E1F2B00A0F4F24C43E43FB05F17E556DACD8ECBF0FF98BF70ED89DA83" />
+  </FileRules>
+  <!--Signers-->
+  <Signers />
+  <!--Driver Signing Scenarios-->
+  <SigningScenarios>
+    <SigningScenario Value="131" ID="ID_SIGNINGSCENARIO_DRIVERS_1" FriendlyName="Auto generated policy on 12-07-2026">
+      <ProductSigners />
+    </SigningScenario>
+    <SigningScenario Value="12" ID="ID_SIGNINGSCENARIO_WINDOWS" FriendlyName="Auto generated policy on 12-07-2026">
+      <ProductSigners>
+        <FileRulesRef>
+          <FileRuleRef RuleID="ID_ALLOW_A_1" />
+          <FileRuleRef RuleID="ID_ALLOW_A_2" />
+          <FileRuleRef RuleID="ID_ALLOW_A_3" />
+          <FileRuleRef RuleID="ID_ALLOW_A_4" />
+          <FileRuleRef RuleID="ID_ALLOW_A_5" />
+          <FileRuleRef RuleID="ID_ALLOW_A_6" />
+          <FileRuleRef RuleID="ID_ALLOW_A_7" />
+          <FileRuleRef RuleID="ID_ALLOW_A_8" />
+          <FileRuleRef RuleID="ID_ALLOW_A_9" />
+          <FileRuleRef RuleID="ID_ALLOW_A_A" />
+          <FileRuleRef RuleID="ID_ALLOW_A_B" />
+          <FileRuleRef RuleID="ID_ALLOW_A_C" />
+          <FileRuleRef RuleID="ID_ALLOW_A_D" />
+          <FileRuleRef RuleID="ID_ALLOW_A_E" />
+          <FileRuleRef RuleID="ID_ALLOW_A_F" />
+          <FileRuleRef RuleID="ID_ALLOW_A_10" />
+          <FileRuleRef RuleID="ID_ALLOW_A_11" />
+          <FileRuleRef RuleID="ID_ALLOW_A_12" />
+          <FileRuleRef RuleID="ID_ALLOW_A_13" />
+          <FileRuleRef RuleID="ID_ALLOW_A_14" />
+          <FileRuleRef RuleID="ID_ALLOW_A_15" />
+          <FileRuleRef RuleID="ID_ALLOW_A_16" />
+          <FileRuleRef RuleID="ID_ALLOW_A_17" />
+          <FileRuleRef RuleID="ID_ALLOW_A_18" />
+        </FileRulesRef>
+      </ProductSigners>
+    </SigningScenario>
+  </SigningScenarios>
+  <UpdatePolicySigners />
+  <CiSigners />
+  <HvciOptions>0</HvciOptions>
+  <BasePolicyID>{10333D04-91B3-4C3D-89FC-D517D0F6774D}</BasePolicyID>
+  <PolicyID>{10333D04-91B3-4C3D-89FC-D517D0F6774D}</PolicyID>
+  <Settings>
+    <Setting Provider="PolicyInfo" Key="Information" ValueName="Name">
+      <Value>
+        <String>MG-Paint Camera Local Dev Allow</String>
+      </Value>
+    </Setting>
+    <Setting Provider="PolicyInfo" Key="Information" ValueName="Id">
+      <Value>
+        <String>{A1B2C3D4-E5F6-7890-ABCD-EF1234567890}</String>
+      </Value>
+    </Setting>
+  </Settings>
+</SiPolicy>

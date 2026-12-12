@@ -1,0 +1,18 @@
+{
+  "name": "MG Paint Colour Inspection System",
+  "short_name": "MG Paint",
+  "description": "MG Paint Colour Inspection System",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "background_color": "#ffffff",
+  "theme_color": "#c8102e",
+  "icons": [
+    {
+      "src": "/logomg.webp",
+      "sizes": "512x512",
+      "type": "image/webp",
+      "purpose": "any"
+    }
+  ]
+}

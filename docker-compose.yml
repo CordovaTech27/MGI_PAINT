@@ -1,0 +1,10 @@
+services:
+  mongodb:
+    image: mongo:7
+    ports:
+      - "27017:27017"
+    volumes:
+      - mg-paint-data:/data/db
+
+volumes:
+  mg-paint-data:

@@ -1,0 +1,19 @@
+# MG Paint — backend (FastAPI + MongoDB + Basler camera)
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+starlette==0.41.3
+pydantic==2.13.4
+email-validator==2.2.0
+PyJWT==2.10.1
+bcrypt==4.2.1
+pymongo==4.10.1
+dnspython==2.8.0
+python-dotenv==1.2.2
+# pypylon must match the installed Basler pylon (26.10)
+pypylon==26.10
+opencv-python==4.10.0.84
+numpy==2.2.6
+# Allen-Bradley Logix PLC over EtherNet/IP (SICK DT35 distance trigger)
+pylogix==1.0.5
+# Ctenophora LED controller over Modbus RTU (Light/ folder)
+pyserial>=3.5
