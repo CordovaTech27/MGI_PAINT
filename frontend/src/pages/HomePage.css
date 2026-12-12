@@ -403,6 +403,14 @@
   color: #bbb;
 }
 
+.home-result-tile__value--note {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: none;
+  color: #555;
+  white-space: normal;
+}
+
 /* Summary */
 
 .home-summary {

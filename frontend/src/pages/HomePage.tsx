@@ -9,9 +9,11 @@ import {
   TriggerState,
   extraDetails,
   inspectionImageUrl,
+  inspectionType,
   parseTriggerState,
   sourceLabel,
   text,
+  typeLabel,
 } from '../utils/inspections';
 import { PlcStatus, TRIGGER_POINTS, parsePlcStatus } from '../utils/plc';
 import './HomePage.css';
@@ -384,20 +386,22 @@ function ResultTile({
   sub,
   swatch,
   tone,
+  note,
 }: {
   label: string;
   value: string | null;
   sub?: string | null;
   swatch?: string | null;
   tone?: 'accent';
+  note?: boolean;
 }) {
   return (
     <div className="home-result-tile">
       <span className="home-result-tile__label">{label}</span>
       <span
         className={`home-result-tile__value${tone ? ` home-result-tile__value--${tone}` : ''}${
-          value ? '' : ' home-result-tile__value--empty'
-        }`}
+          note ? ' home-result-tile__value--note' : ''
+        }${value ? '' : ' home-result-tile__value--empty'}`}
       >
         {swatch ? <span className="home-result-tile__swatch" style={{ background: swatch }} /> : null}
         {value ?? '—'}
@@ -473,8 +477,10 @@ export function HomePage() {
   useHeaderActions(headerActions);
 
   const vin = text(latest?.vin);
-  const position = text(latest?.details?.position) ?? text(result?.position);
-  const roofResult = position?.toLowerCase() === 'roof';
+  const detectedType = latest ? inspectionType(latest) ?? text(result?.position) : text(result?.position);
+  const typeName = detectedType ? typeLabel(detectedType) : null;
+  const colourNotApplicable =
+    detectedType?.toLowerCase() === 'roof' || detectedType?.toLowerCase() === 'false hood';
   const expectedColour = text(latest?.colour);
   const expectedFinish = text(latest?.finish);
   const extras = extraDetails(latest?.details);
@@ -561,34 +567,29 @@ export function HomePage() {
 
           <section className="glass-panel home-results">
             <h2 className="panel-title">Results</h2>
-            {roofResult ? (
-              <div className="home-status">
-                <span className="home-status__label">Roof data</span>
-                <span className="home-status__value home-status__value--note">Not applicable as of now</span>
+            {colourNotApplicable ? null : (
+              <div className={`home-status home-status--${status}`}>
+                <span className="home-status__label">Status</span>
+                <span className="home-status__value">{STATUS_LABEL[status]}</span>
+                <span className="home-status__expected">
+                  {status === 'fail' && result?.reason
+                    ? result.reason
+                    : expected
+                      ? `Expected · ${expected}`
+                      : 'No inspection yet'}
+                </span>
               </div>
-            ) : (
-              <>
-                <div className={`home-status home-status--${status}`}>
-                  <span className="home-status__label">Status</span>
-                  <span className="home-status__value">{STATUS_LABEL[status]}</span>
-                  <span className="home-status__expected">
-                    {status === 'fail' && result?.reason
-                      ? result.reason
-                      : expected
-                        ? `Expected · ${expected}`
-                        : 'No inspection yet'}
-                  </span>
-                </div>
-                <div className="home-results__tiles home-results__tiles--single">
-                  <ResultTile
-                    label="Colour"
-                    value={colourValue}
-                    sub={colourSub}
-                    swatch={result?.swatch ?? null}
-                  />
-                </div>
-              </>
             )}
+            <div className="home-results__tiles">
+              <ResultTile
+                label="Colour"
+                value={colourNotApplicable ? 'Not applicable as of now' : colourValue}
+                sub={colourNotApplicable ? null : colourSub}
+                swatch={colourNotApplicable ? null : (result?.swatch ?? null)}
+                note={colourNotApplicable}
+              />
+              <ResultTile label="Position" value={typeName} />
+            </div>
           </section>
 
           <section className="glass-panel home-summary">
