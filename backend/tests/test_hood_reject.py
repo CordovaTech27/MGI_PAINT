@@ -128,6 +128,16 @@ class PlcOneHoodUntilResetTests(unittest.TestCase):
         )
         svc = plc.PlcService()
         svc._settings = settings
+        ready = mock.patch.object(plc, "trace_ready", return_value=True)
+        values = mock.patch.object(
+            plc,
+            "_sample_values",
+            return_value={"vin": "VIN1", "traceId": "VIN1", "mesApplied": True, "dualTone": True},
+        )
+        ready.start()
+        values.start()
+        self.addCleanup(ready.stop)
+        self.addCleanup(values.stop)
         for _ in range(3):
             svc._sample(100.0, settings)
             svc.wait_fires()

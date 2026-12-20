@@ -17,6 +17,12 @@ from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
 REQUIRED_PYTHON = (3, 10)
+REQUIRED_FILES = (
+    "run_server.py",
+    "app/__init__.py",
+    "app/main.py",
+    "app/listen.py",
+)
 
 # Needed only with the hardware attached: the app starts without them (camera / PLC show as unavailable).
 OPTIONAL = {"pypylon": "Basler camera", "pylogix": "Allen-Bradley PLC"}
@@ -102,6 +108,22 @@ def main() -> int:
             f"Python {REQUIRED_PYTHON[0]}.{REQUIRED_PYTHON[1]} is required "
             f"(this is {sys.version_info[0]}.{sys.version_info[1]})"
         )
+
+    for relative in REQUIRED_FILES:
+        if not (HERE / relative).is_file():
+            problems.append(f"{relative} is missing from this MG Paint copy")
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    try:
+        import app
+        import app.listen  # noqa: F401
+
+        loaded = Path(getattr(app, "__file__", "") or "").resolve()
+        expected = (HERE / "app" / "__init__.py").resolve()
+        if loaded != expected:
+            problems.append(f"Python loaded the wrong app package from {loaded}")
+    except Exception as exc:
+        problems.append(f"import app.listen failed: {exc}")
 
     rows = requirements()
     if not rows:

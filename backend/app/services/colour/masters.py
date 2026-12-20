@@ -5,6 +5,7 @@
       name: "Ruby Red", nameKey: "ruby red",      # nameKey = lower case (lookup / sort); names need not be unique
       lab: [L, a, b], hex: "#7a1c26",              # measured values; never edited by hand
       active: true,                                # only active masters are used when identifying a colour
+      appliesTo: "both",                           # hood | roof | both; missing/old documents count as both
       tolerance: null | 2.5,                       # overrides the global tolerance for this master
       aliases: ["RUBY RED", "RR01"],               # other names (e.g. from MES) for the same master
       samples: 1,
@@ -30,6 +31,7 @@ from app.services.colour.engine import Master, lab_to_rgb8
 
 RELOAD_SECONDS = 1.0
 MAX_ALIASES = 20
+APPLIES_TO = ("hood", "roof", "both")
 
 
 class MasterError(ValueError):
@@ -84,6 +86,7 @@ def ensure_indexes() -> None:
             pass
     _migrate_to_colour_only()
     collection.update_many({"active": {"$exists": False}}, {"$set": {"active": True}})
+    collection.update_many({"appliesTo": {"$exists": False}}, {"$set": {"appliesTo": "both"}})
     # Non-unique: the same name may map to different Lab / hex masters.
     collection.create_index([("nameKey", ASCENDING)], unique=False, name="nameKey_1")
 
@@ -101,10 +104,16 @@ def _iso(value: Any) -> Any:
     return value
 
 
+def _applies_to(value: Any) -> str:
+    text = str(value or "both").strip().lower()
+    return text if text in APPLIES_TO else "both"
+
+
 def serialize(doc: dict[str, Any]) -> dict[str, Any]:
     data = {key: _iso(value) for key, value in doc.items() if key not in ("_id", "nameKey")}
     data["id"] = str(doc["_id"])
     data["active"] = bool(doc.get("active", True))  # documents from before the flag are active
+    data["appliesTo"] = _applies_to(doc.get("appliesTo"))
     return data
 
 
@@ -150,6 +159,9 @@ def _clean(values: dict[str, Any]) -> dict[str, Any]:
             aliases.append(alias[:60])
     if len(aliases) > MAX_ALIASES:
         raise MasterError(f"At most {MAX_ALIASES} aliases")
+    applies = str(values.get("appliesTo") or "both").strip().lower()
+    if applies not in APPLIES_TO:
+        raise MasterError("Used for must be Hood, Roof, or Both")
     return {
         "name": name,
         "nameKey": name.lower(),
@@ -158,6 +170,7 @@ def _clean(values: dict[str, Any]) -> dict[str, Any]:
         "tolerance": tolerance,
         "aliases": aliases,
         "active": bool(values.get("active", True)),
+        "appliesTo": applies,
     }
 
 
@@ -205,6 +218,7 @@ def _to_engine(doc: dict[str, Any]) -> Master:
         tolerance=doc.get("tolerance"),
         aliases=list(doc.get("aliases") or []),
         id=str(doc["_id"]),
+        applies_to=_applies_to(doc.get("appliesTo")),
     )
 
 
@@ -232,6 +246,12 @@ def current_masters() -> list[Master]:
     with _lock:
         _cache = (now, masters)
     return masters
+
+
+def masters_for_position(library: list[Master], position: str) -> list[Master]:
+    """Active masters that apply to this inspection position. Both is used on hood and roof."""
+    pos = position if position in ("hood", "roof") else "hood"
+    return [master for master in library if (master.applies_to or "both") in ("both", pos)]
 
 
 def named(masters: list[Master], text: str | None) -> list[Master]:

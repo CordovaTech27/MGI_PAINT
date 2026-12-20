@@ -70,6 +70,12 @@ input {
   font-family: inherit;
 }
 
+select,
+select option {
+  color: #1a1a1a;
+  background-color: #ffffff;
+}
+
 ::-webkit-scrollbar {
   width: 6px;
 }

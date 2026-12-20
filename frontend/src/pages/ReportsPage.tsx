@@ -7,9 +7,15 @@ import {
   InspectionCounts,
   InspectionRecord,
   InspectionStatus,
-  STATUS_LABEL,
+  inspectionColourLabel,
   inspectionImageUrl,
+  inspectionStatusLabel,
+  inspectionStatusTone,
   inspectionType,
+  isProcessedWithoutScanning,
+  isRoofWithoutColourCheck,
+  isSingleToneRoofNotApplicable,
+  masterMatchBadge,
   parseInspectionPage,
   sourceLabel,
   typeLabel,
@@ -27,6 +33,7 @@ interface Filters {
   result: ResultFilter;
   colour: string;
   type: string;
+  model: string;
   vin: string;
 }
 
@@ -34,6 +41,7 @@ const RESULT_OPTIONS: { value: ResultFilter; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'pass', label: 'Pass' },
   { value: 'fail', label: 'Fail' },
+  { value: 'unscanned', label: 'Crossed without scanning' },
   { value: 'pending', label: 'Pending' },
 ];
 
@@ -50,6 +58,7 @@ function defaultFilters(): Filters {
     result: 'all',
     colour: 'all',
     type: 'all',
+    model: 'all',
     vin: '',
   };
 }
@@ -60,6 +69,7 @@ function query(filters: Filters, offset: number): string {
   if (filters.to) params.set('to', filters.to);
   if (filters.colour && filters.colour !== 'all') params.set('colour', filters.colour);
   if (filters.type && filters.type !== 'all') params.set('type', filters.type);
+  if (filters.model && filters.model !== 'all') params.set('model', filters.model);
   if (filters.vin.trim()) params.set('vin', filters.vin.trim());
   return params.toString();
 }
@@ -86,12 +96,13 @@ function groupByDay(items: InspectionRecord[]): { day: string; items: Inspection
 }
 
 function expectedText(record: InspectionRecord): string {
-  return [record.finish, record.colour].filter(Boolean).join(' ') || '—';
+  return record.colour || '—';
 }
 
 function cardMeta(record: InspectionRecord): string {
   const kind = inspectionType(record);
-  return [kind ? typeLabel(kind) : null, timeFormat.format(new Date(record.triggeredAt)), sourceLabel(record.source)]
+  const model = typeof record.details?.model === 'string' ? record.details.model.trim() : '';
+  return [model || null, kind ? typeLabel(kind) : null, timeFormat.format(new Date(record.triggeredAt)), sourceLabel(record.source)]
     .filter(Boolean)
     .join(' · ');
 }
@@ -143,21 +154,29 @@ function ReportCard({
         )}
         <span className="report-card__vin">{record.vin}</span>
       </div>
-      <span className={`report-card__status report-card__status--${record.status}`}>{STATUS_LABEL[record.status]}</span>
+        <span className={`report-card__status report-card__status--${inspectionStatusTone(record)}`}>
+          {inspectionStatusLabel(record)}
+        </span>
       <div className="report-card__tiles">
         <Tile
           label="Colour"
           value={
-            record.result?.colour
-              ? record.result.finish
-                ? `${record.result.finish} ${record.result.colour}`
-                : record.result.colour
-              : null
+            isRoofWithoutColourCheck(record)
+              ? null
+              : record.result?.colour
+                ? `${inspectionColourLabel(record) ?? record.result.colour}${
+                    !isProcessedWithoutScanning(record) &&
+                    !isSingleToneRoofNotApplicable(record) &&
+                    masterMatchBadge(record.result)
+                      ? ` · ${masterMatchBadge(record.result) === 'pass' ? 'PASS' : 'FAIL'}`
+                      : ''
+                  }`
+                : null
           }
         />
       </div>
       <span className="report-card__expected">Expected · {expectedText(record)}</span>
-      {record.result?.reason ? (
+      {isProcessedWithoutScanning(record) || isSingleToneRoofNotApplicable(record) ? null : record.result?.reason ? (
         <span className="report-card__reason" title={record.result.reason}>
           {record.result.reason}
         </span>
@@ -184,6 +203,7 @@ export function ReportsPage() {
   const [counts, setCounts] = useState<InspectionCounts>(EMPTY_COUNTS);
   const [colours, setColours] = useState<string[]>([]);
   const [types, setTypes] = useState<string[]>([]);
+  const [models, setModels] = useState<string[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -206,6 +226,7 @@ export function ReportsPage() {
         setHasMore(page.hasMore);
         setColours(page.colours);
         setTypes(page.types);
+        setModels(page.models);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Could not load reports');
         if (!offset) setItems([]);
@@ -279,6 +300,17 @@ export function ReportsPage() {
             </select>
           </label>
           <label className="reports-filters__field">
+            <span>Model</span>
+            <select value={draft.model} onChange={(event) => setDraft({ ...draft, model: event.target.value })}>
+              <option value="all">All</option>
+              {models.map((model) => (
+                <option key={model} value={model}>
+                  {model}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="reports-filters__field">
             <span>Colour</span>
             <select
               value={draft.colour}
@@ -293,7 +325,7 @@ export function ReportsPage() {
             </select>
           </label>
           <label className="reports-filters__field">
-            <span>VIN</span>
+            <span>TraceID</span>
             <input
               type="search"
               value={draft.vin}
@@ -311,6 +343,7 @@ export function ReportsPage() {
           <SummaryTile label="Total" value={counts.total} />
           <SummaryTile label="Pass" value={counts.pass} tone="pass" />
           <SummaryTile label="Fail" value={counts.fail} tone="fail" />
+          <SummaryTile label="Crossed without scanning" value={counts.unscanned} />
           <SummaryTile label="Pending" value={counts.pending} tone="pending" />
         </div>
 

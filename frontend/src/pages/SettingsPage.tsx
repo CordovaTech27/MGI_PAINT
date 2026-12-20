@@ -21,6 +21,7 @@ import {
 import { CameraControls } from './CameraControls';
 import { ColourSettingsCard } from './ColourSettingsCard';
 import { LightSettingsCard } from './LightSettingsCard';
+import { TraceIdSettingsCard } from './TraceIdSettingsCard';
 import { ModelsSettingsCard } from './ModelsSettingsCard';
 import { PlcSettingsCard } from './PlcSettingsCard';
 import { VehicleResetSettingsCard } from './VehicleResetSettingsCard';
@@ -330,6 +331,7 @@ export function SettingsPage() {
               </div>
             </button>
           </section>
+          <TraceIdSettingsCard />
           <PlcSettingsCard />
           <ModelsSettingsCard />
           <LightSettingsCard />

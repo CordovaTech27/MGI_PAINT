@@ -16,8 +16,9 @@ from app.services import inspections
 from app.services.captures import capture
 from app.services.colour import hook as colour_hook
 from app.services.colour.settings import POSITIONS
+from app.services.traceid import apply_traceid
 
-REQUIRED_KEYS = ("vin", "colour", "finish")
+REQUIRED_KEYS = ("vin", "colour")
 
 
 class TriggerError(ValueError):
@@ -58,29 +59,69 @@ def _with_distance(values: dict[str, Any]) -> dict[str, Any]:
 def checked_values(values: dict[str, Any]) -> dict[str, Any]:
     """Cleaned trigger values; raises TriggerError when a required one is empty."""
     cleaned = _clean_values(values)
+    cleaned.setdefault("finish", "")
+    if cleaned.get("mesError"):
+        cleaned["vin"] = str(cleaned.get("vin") or "TraceID unavailable")
+        cleaned["colour"] = str(cleaned.get("colour") or "")
+        return cleaned
     missing = _missing(cleaned)
     if missing:
         raise TriggerError(f"{', '.join(missing)} {'is' if len(missing) == 1 else 'are'} required")
     return cleaned
 
 
+def _position(record: dict[str, Any] | None) -> str:
+    if not record:
+        return ""
+    details = record.get("details") if isinstance(record.get("details"), dict) else {}
+    return str(details.get("position") or "").strip().lower()
+
+
+def _cycle_from_recent(records: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Newest hood, plus the roof that followed it for the same TraceID."""
+    hood = None
+    roof = None
+    for record in records:
+        position = _position(record)
+        if position == "hood" and hood is None:
+            hood = record
+            break
+        if position == "roof" and roof is None:
+            roof = record
+    if hood is None:
+        return None, roof
+    if roof is not None and str(roof.get("vin") or "") != str(hood.get("vin") or ""):
+        roof = None
+    if roof is not None and str(roof.get("triggeredAt") or "") < str(hood.get("triggeredAt") or ""):
+        roof = None
+    return hood, roof
+
+
 class TriggerService:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._latest: dict[str, Any] | None = None
+        self._hood: dict[str, Any] | None = None
+        self._roof: dict[str, Any] | None = None
 
     def start(self) -> None:
         try:
             inspections.ensure_indexes()
-            latest = inspections.serialize(inspections.latest())
+            recent = [record for record in (inspections.serialize(doc) for doc in inspections.recent()) if record]
+            latest = recent[0] if recent else None
+            hood, roof = _cycle_from_recent(recent)
         except Exception as exc:
             print(f"Could not load the latest inspection: {exc}", flush=True)
             latest = None
+            hood = None
+            roof = None
         with self._lock:
             self._latest = latest
+            self._hood = hood
+            self._roof = roof
 
     def submit(self, values: dict[str, Any], source: str = "api") -> dict[str, Any]:
-        return self._fire(checked_values(values), source)
+        return self._fire(checked_values(apply_traceid(values)), source)
 
     def _fire(self, values: dict[str, Any], source: str) -> dict[str, Any]:
         values = _with_distance(values)
@@ -95,14 +136,15 @@ class TriggerService:
         position = str(values.get("position") or "").strip()
         model = str(values.get("model") or "").strip() or None
         frames: list[Any] = []
-        taken = capture(f"{vin}_{position}" if position else vin, on_saved, on_frame=frames.append, model=model)
+        trace_id = str(values.get("traceId") or vin)
+        taken = capture(f"{trace_id}_{position}" if position else trace_id, on_saved, on_frame=frames.append, model=model)
         # Always accept hood (including back-side at hood height). PLC restarts the cycle
         # when a second hood arrives while waiting for roof (new vehicle).
         doc: dict[str, Any] = {
             "_id": trigger_id,
             "vin": vin,
-            "colour": str(values["colour"]),
-            "finish": str(values["finish"]),
+            "colour": str(values.get("colour") or ""),
+            "finish": str(values.get("finish") or ""),
             "details": {key: value for key, value in values.items() if key not in REQUIRED_KEYS},
             "source": source,
             "triggeredAt": datetime.now(timezone.utc),
@@ -124,18 +166,31 @@ class TriggerService:
         record["storeError"] = store_error
         with self._lock:
             self._latest = record
+            if position == "hood":
+                self._hood = record
+                self._roof = None
+            elif position == "roof":
+                self._roof = record
         if taken and frames and store_error is None:
-            # colour and pearl check: queued, so the trigger does not wait for it
+            unscanned = bool(values.get("unscanned")) or str(values.get("mesError") or "") == "No TraceID has been scanned"
+            skip_colour_check = bool(values.get("skipColourCheck")) or unscanned
+            # Measure the paint even when the verdict is skipped, so Home can show the actual colour.
             colour_hook.submit(
                 trigger_id,
                 position if position in POSITIONS else POSITIONS[0],
-                {"colour": values["colour"], "finish": values["finish"]},
+                {
+                    "colour": values.get("colour") or "",
+                    "finish": values.get("finish") or "",
+                    "mesError": values.get("mesError") or "",
+                    "unscanned": unscanned,
+                    "skipColourCheck": skip_colour_check,
+                },
                 frames[0],
                 taken,
                 self.refresh_latest,
-                {"vin": vin, "source": source},
+                {"vin": vin, "source": source, "unscanned": unscanned, "skipColourCheck": skip_colour_check},
             )
-        print(f"Trigger {trigger_id} ({source}) VIN {vin}", flush=True)
+        print(f"Trigger {trigger_id} ({source}) TraceID {trace_id}", flush=True)
         return record
 
     def refresh_latest(self, inspection_id: str) -> None:
@@ -146,6 +201,10 @@ class TriggerService:
         with self._lock:
             if self._latest is not None and self._latest.get("id") == inspection_id:
                 self._latest = {**record, "storeError": self._latest.get("storeError")}
+            if self._hood is not None and self._hood.get("id") == inspection_id:
+                self._hood = {**record, "storeError": self._hood.get("storeError")}
+            if self._roof is not None and self._roof.get("id") == inspection_id:
+                self._roof = {**record, "storeError": self._roof.get("storeError")}
 
     def state(self) -> dict[str, Any]:
         try:
@@ -154,7 +213,9 @@ class TriggerService:
             today = None
         with self._lock:
             latest = self._latest
-        return {"latest": latest, "today": today, "serverTime": time.time()}
+            hood = self._hood
+            roof = self._roof
+        return {"latest": latest, "hood": hood, "roof": roof, "today": today, "serverTime": time.time()}
 
 
 _service = TriggerService()

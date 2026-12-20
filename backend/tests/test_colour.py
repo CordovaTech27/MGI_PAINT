@@ -66,6 +66,36 @@ class DarkPaintTests(unittest.TestCase):
         self.assertIn("glare", m.message.lower())
 
 
+class AutoRoiGlareFallbackTests(unittest.TestCase):
+    def _roof_with_top_light(self) -> np.ndarray:
+        frame = flat_frame((90, 90, 90), shape=(600, 800))
+        frame[30:110, 80:720] = (255, 255, 255)
+        return frame
+
+    def test_auto_roi_moves_below_the_light_when_above_is_on_glare(self):
+        frame = self._roof_with_top_light()
+        settings = engine.Settings(auto_roi_around_glare=True, roi_count=3, min_valid_rois=2, roi_size_pct=10.0)
+        centers = engine.auto_rois_around_glare(frame, settings, 3)
+        self.assertIsNotNone(centers)
+        self.assertEqual(len(centers), 3)
+        measurement = engine.measure_circle(frame, settings)
+        self.assertTrue(all(spot.good for spot in measurement.spots), [spot.reject_reason for spot in measurement.spots])
+        glare_bottom = 110 / 600
+        self.assertTrue(any(cy > glare_bottom for _, cy in centers))
+        self.assertFalse(any(abs(cy - 0.07) < 0.02 and 0.4 < cx < 0.6 for cx, cy in centers))
+
+    def test_auto_roi_keeps_the_spot_above_the_light_when_that_paint_is_clean(self):
+        frame = flat_frame((90, 90, 90), shape=(600, 800))
+        frame[220:280, 200:600] = (255, 255, 255)
+        settings = engine.Settings(auto_roi_around_glare=True, roi_count=3, min_valid_rois=2, roi_size_pct=10.0)
+        centers = engine.auto_rois_around_glare(frame, settings, 3)
+        self.assertIsNotNone(centers)
+        above = min(centers, key=lambda item: item[1])
+        self.assertLess(above[1], 220 / 600)
+        measurement = engine.measure_circle(frame, settings)
+        self.assertGreaterEqual(sum(1 for spot in measurement.spots if spot.good), 2)
+
+
 class ColourMathTests(unittest.TestCase):
     def test_ciede2000_matches_the_published_reference_pair(self):
         # Sharma, Wu, Dalal (2005) test data, pair 1
@@ -220,6 +250,23 @@ class MasterRulesTests(unittest.TestCase):
         self.assertTrue(masters._clean(self.base)["active"])
         self.assertFalse(masters._clean({**self.base, "active": False})["active"])
         self.assertTrue(masters.serialize({"_id": "1", "name": "Old", "lab": [1, 2, 3]})["active"])  # before the flag existed
+        self.assertEqual(masters.serialize({"_id": "1", "name": "Old", "lab": [1, 2, 3]})["appliesTo"], "both")
+
+    def test_a_master_applies_to_both_unless_hood_or_roof_is_chosen(self):
+        self.assertEqual(masters._clean(self.base)["appliesTo"], "both")
+        self.assertEqual(masters._clean({**self.base, "appliesTo": "Roof"})["appliesTo"], "roof")
+        with self.assertRaisesRegex(masters.MasterError, "Used for"):
+            masters._clean({**self.base, "appliesTo": "door"})
+
+    def test_matching_uses_only_masters_for_that_position(self):
+        library = [
+            master("Hood White", applies_to="hood"),
+            master("Roof White", applies_to="roof"),
+            master("Shared White", applies_to="both"),
+            master("Old White"),
+        ]
+        self.assertEqual([m.name for m in masters.masters_for_position(library, "hood")], ["Hood White", "Shared White", "Old White"])
+        self.assertEqual([m.name for m in masters.masters_for_position(library, "roof")], ["Roof White", "Shared White", "Old White"])
 
     def test_only_active_masters_are_used_for_matching(self):
         docs = [
@@ -266,10 +313,10 @@ class MasterRulesTests(unittest.TestCase):
 class EvaluateTests(unittest.TestCase):
     """A flat red frame has no texture, so it reads as Candy."""
 
-    def run_check(self, frame, library, expected, **settings):
+    def run_check(self, frame, library, expected, position="hood", **settings):
         es = engine.Settings(**settings)
-        reading = check.read_frame(frame, es, library)
-        return check.evaluate(reading, expected, library)
+        reading = check.read_frame(frame, es, library, check_finish=position != "roof")
+        return check.evaluate(reading, expected, library, position=position)
 
     def test_candy_match_passes(self):
         status, result = self.run_check(flat_frame(), [master("Ruby")], {"colour": "Ruby", "finish": "Candy"})
@@ -278,10 +325,56 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(result["matches"], {"colour": True, "finish": True})
         self.assertRegex(result["swatch"], r"^#[0-9a-f]{6}$")
 
+    def test_a_roof_master_is_used_only_on_roof_checks(self):
+        library = [master("Ruby", applies_to="roof")]
+        hood_status, hood = self.run_check(flat_frame(), masters.masters_for_position(library, "hood"), {"colour": "Ruby", "finish": "Candy"})
+        roof_status, roof = self.run_check(flat_frame(), masters.masters_for_position(library, "roof"), {"colour": "Ruby", "finish": "Candy"})
+        self.assertEqual(hood_status, "fail")
+        self.assertIn("no active master colours", hood["reason"].lower())
+        self.assertEqual(roof_status, "pass", roof["reason"])
+        self.assertEqual(roof["colour"], "Ruby")
+
     def test_wrong_finish_fails_with_a_reason(self):
         status, result = self.run_check(flat_frame(), [master("Ruby")], {"colour": "Ruby", "finish": "Pearl"})
         self.assertEqual(status, "fail")
         self.assertIn("Expected Pearl, measured Candy", result["reason"])
+
+    def test_pearl_white_matches_the_white_master_and_fails_on_candy(self):
+        white = (220, 220, 220)
+        library = [master("White", bgr=white)]
+        status, result = self.run_check(flat_frame(white), library, {"colour": "Pearl White", "finish": ""})
+        self.assertEqual(status, "fail")
+        self.assertEqual(result["colour"], "White")
+        self.assertEqual(result["finish"], "Candy")
+        self.assertIn("Expected Pearl, measured Candy", result["reason"])
+        self.assertTrue(result["matches"]["colour"])
+
+    def test_roof_compares_white_and_skips_pearl_or_candy(self):
+        white = (220, 220, 220)
+        library = [master("White", bgr=white)]
+        status, result = self.run_check(
+            flat_frame(white),
+            library,
+            {"colour": "Pearl White", "finish": "Pearl"},
+            position="roof",
+        )
+        self.assertEqual(status, "pass", result["reason"])
+        self.assertEqual(result["colour"], "White")
+        self.assertEqual(result["finish"], "")
+        self.assertFalse(result["finishChecked"])
+        self.assertEqual(result["expected"]["colour"], "White")
+        self.assertEqual(result["expected"]["finish"], "")
+        self.assertIsNone(result["matches"]["finish"])
+        self.assertNotIn("Pearl", result["reason"])
+        self.assertNotIn("Candy", result["reason"])
+
+    def test_candy_white_passes_when_the_white_paint_has_no_pearl_flakes(self):
+        white = (220, 220, 220)
+        library = [master("White", bgr=white)]
+        status, result = self.run_check(flat_frame(white), library, {"colour": "White", "finish": "Candy"})
+        self.assertEqual(status, "pass", result["reason"])
+        self.assertEqual((result["finish"], result["colour"]), ("Candy", "White"))
+        self.assertEqual(result["matches"], {"colour": True, "finish": True})
 
     def test_alias_counts_as_the_expected_colour(self):
         status, _ = self.run_check(flat_frame(), [master("Ruby", aliases=["RR01"])], {"colour": "rr01", "finish": "Candy"})
@@ -298,12 +391,20 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(status, "fail")
         self.assertEqual(result["colour"], "No match")
 
-    def test_unknown_expected_values_are_not_compared(self):
+    def test_unknown_expected_colour_fails_when_it_does_not_match(self):
         status, result = self.run_check(flat_frame(), [master("Ruby")], {"colour": "Sample", "finish": "Sample"})
-        self.assertEqual(status, "pass")
+        self.assertEqual(status, "fail")
         self.assertEqual(result["expected"]["colourKnown"], False)
         self.assertEqual(result["expected"]["finishKnown"], False)
-        self.assertEqual(result["matches"], {"colour": None, "finish": None})
+        self.assertEqual(result["matches"]["colour"], False)
+        self.assertTrue(result["masterMatched"])
+
+    def test_master_match_badge_is_independent_of_the_mes_colour(self):
+        library = [master("Ruby"), master("Ocean", bgr=(150, 90, 20))]
+        status, result = self.run_check(flat_frame(), library, {"colour": "Ocean", "finish": ""})
+        self.assertEqual(status, "fail")
+        self.assertTrue(result["masterMatched"])
+        self.assertEqual(result["colour"], "Ruby")
 
     def test_glare_frame_fails_with_the_validity_reason(self):
         status, result = self.run_check(flat_frame((255, 255, 255)), [master("Ruby")], {"colour": "Ruby", "finish": "Candy"})

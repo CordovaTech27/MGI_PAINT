@@ -94,8 +94,18 @@ def master_ranking(lab: Any, masters: list[engine.Master], es: engine.Settings) 
     return sorted(rows, key=lambda row: row["deltaE00"])
 
 
-def read_frame(frame: np.ndarray, es: engine.Settings, masters: list[engine.Master], circle: tuple | None = None) -> dict[str, Any]:
-    """Multi-ROI colour + finish (Pearl/Candy for configured masters) check."""
+def read_frame(
+    frame: np.ndarray,
+    es: engine.Settings,
+    masters: list[engine.Master],
+    circle: tuple | None = None,
+    *,
+    check_finish: bool = True,
+) -> dict[str, Any]:
+    """Multi-ROI colour + finish (Pearl/Candy for configured masters) check.
+
+    Roof checks pass `check_finish=False`: they compare the paint colour only.
+    """
     measurement = engine.measure_circle(frame, es, circle)
     match = engine.identify(masters, measurement, es)
     first = next((sp for sp in measurement.spots if sp.good), measurement.spots[0] if measurement.spots else None)
@@ -103,7 +113,7 @@ def read_frame(frame: np.ndarray, es: engine.Settings, masters: list[engine.Mast
     ok = bool(measurement.ok)
     valid_rois = sum(1 for sp in measurement.spots if sp.good)
     total_rois = len(measurement.spots)
-    check_finish = ok and match.status in ("MATCH", "AMBIGUOUS") and engine.should_check_finish(match.name, es)
+    check_finish = bool(check_finish) and ok and match.status in ("MATCH", "AMBIGUOUS") and engine.should_check_finish(match.name, es)
     pearl = bool(
         check_finish
         and engine.is_pearl_finish(
@@ -166,40 +176,110 @@ def read_frame(frame: np.ndarray, es: engine.Settings, masters: list[engine.Mast
     }
 
 
+def _mes_colour_matches(
+    expected: str,
+    derived: str,
+    masters: list[engine.Master],
+    expected_masters: list[engine.Master],
+) -> bool:
+    """True when the derived master is the MES colour, by name or by alias."""
+    expected_key = expected.strip().lower()
+    derived_key = (derived or "").strip().lower()
+    if not expected_key or not derived_key:
+        return False
+    if expected_key == derived_key:
+        return True
+    if any(master.name == derived for master in expected_masters):
+        return True
+    for master in masters:
+        names = {master.name.lower(), *(alias.lower() for alias in master.aliases)}
+        if derived_key in names and expected_key in names:
+            return True
+    return False
+
+
+def _white_expected(colour: str, finish: str, masters: list[engine.Master]) -> tuple[str, str]:
+    """Pearl White / Candy White match the White master; the finish is Pearl or Candy."""
+    key = " ".join(colour.strip().lower().split())
+    inferred = ""
+    if key in ("pearl white", "pearlwhite"):
+        inferred = "Pearl"
+    elif key in ("candy white", "candywhite"):
+        inferred = "Candy"
+    if inferred and not named(masters, colour):
+        colour = "White"
+        if finish.strip().lower() not in FINISH:
+            finish = inferred
+    elif inferred and finish.strip().lower() not in FINISH:
+        finish = inferred
+    return colour, finish
+
+
+def _roof_colour_only(colour: str) -> str:
+    """Roof paint is stored and compared without Pearl or Candy."""
+    key = " ".join(colour.strip().lower().split())
+    if key in ("pearl white", "pearlwhite", "candy white", "candywhite"):
+        return "White"
+    return colour.strip()
+
+
 def evaluate(
     reading: dict[str, Any],
     expected: dict[str, Any] | None,
     masters: list[engine.Master],
+    position: str = "hood",
 ) -> tuple[str, dict[str, Any]]:
     """`(status, result)` for an inspection. status is "pass" or "fail"; `result.reason` says why it failed."""
     expected = expected or {}
-    exp_colour = str(expected.get("colour") or "").strip()
-    exp_finish = str(expected.get("finish") or "").strip()
-    finish_known = exp_finish.lower() in FINISH
+    roof = str(position or "").strip().lower() == "roof"
+    shown_colour = str(expected.get("colour") or "").strip()
+    if roof:
+        shown_colour = _roof_colour_only(shown_colour) or shown_colour
+    exp_colour, exp_finish = _white_expected(
+        shown_colour,
+        "" if roof else str(expected.get("finish") or "").strip(),
+        masters,
+    )
+    if roof:
+        exp_finish = ""
+        reading = {**reading, "finish": "", "finishChecked": False, "sparkle": None}
+    mes_error = str(expected.get("mesError") or "").strip()
+    finish_known = (not roof) and exp_finish.lower() in FINISH
     colour_masters = named(masters, exp_colour)
     colour_known = bool(colour_masters)
 
     match_info = reading["match"]
     identified = match_info["status"] in ("MATCH", "AMBIGUOUS")
     name = match_info["name"] if identified else ""
+    master_matched = bool(identified and reading["ok"])
 
     reasons: list[str] = []
     matches: dict[str, bool | None] = {"colour": None, "finish": None}
+    if mes_error:
+        reasons.append(mes_error)
     if not reading["ok"]:
         reasons.append(reading["message"] or "Not enough valid ROIs to read colour")
     else:
         if not identified:
             reasons.append(match_info["note"] or "No master colour within tolerance")
-        if finish_known and reading["finish"]:
+        white_check = "white" in exp_colour.lower() or "white" in (name or "").lower() or bool(reading.get("finishChecked"))
+        if finish_known and white_check and not reading["finish"]:
+            matches["finish"] = False
+            reasons.append(f"Expected {FINISH[exp_finish.lower()]}, finish was not measured")
+        elif finish_known and reading["finish"]:
             matches["finish"] = exp_finish.lower() == reading["finish"].lower()
             if not matches["finish"]:
                 reasons.append(f"Expected {FINISH[exp_finish.lower()]}, measured {reading['finish']}")
-        if colour_known:
-            same = identified and any(m.name == name for m in colour_masters)
+        if not exp_colour:
+            matches["colour"] = False
+            reasons.append("Expected colour is missing")
+        else:
+            same = identified and _mes_colour_matches(exp_colour, name, masters, colour_masters)
             matches["colour"] = bool(same)
             if not same:
                 measured = name or "no match"
-                reasons.append(f"Expected {colour_masters[0].name}, measured {measured}")
+                expected_name = shown_colour or (colour_masters[0].name if colour_masters else exp_colour)
+                reasons.append(f"Expected {expected_name}, measured {measured}")
 
     status = "fail" if reasons else "pass"
     nearest = reading["ranking"][0] if reading.get("ranking") else None
@@ -225,10 +305,11 @@ def evaluate(
         "deltaE": match_info["deltaE"] if reading["ok"] else None,
         "tolerance": match_info["tolerance"],
         "matchStatus": match_info["status"],
+        "masterMatched": master_matched,
         "candidates": match_info["candidates"],
         "note": match_info["note"],
         "expected": {
-            "colour": exp_colour,
+            "colour": shown_colour or exp_colour,
             "finish": exp_finish,
             "colourKnown": colour_known,
             "finishKnown": finish_known,
@@ -402,7 +483,7 @@ def analysis_document(
             "manualRois": [{"cx": float(cx), "cy": float(cy)} for cx, cy in es.manual_rois],
         },
         "mastersUsed": [
-            {"id": m.id, "name": m.name, "lab": lab_dict(m.lab), "tolerance": m.tolerance, "aliases": list(m.aliases)}
+            {"id": m.id, "name": m.name, "lab": lab_dict(m.lab), "tolerance": m.tolerance, "aliases": list(m.aliases), "appliesTo": m.applies_to}
             for m in masters
         ],
     }

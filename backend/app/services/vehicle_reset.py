@@ -41,6 +41,7 @@ _thread: threading.Thread | None = None
 _reference_key: tuple[float, int] | None = None
 _reference_gray: np.ndarray | None = None
 _last_frame_id = -1
+_last_matched = False
 _latch = {
     "greenSince": None,
     "misses": 0,
@@ -79,13 +80,14 @@ def step_latch(
     busy: bool,
     now: float,
     hold: float,
+    trace_waiting: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     """Advance the reset latch by one camera check.
 
     `matched` means enough spots agreed this frame. The reset fires once that
     green has lasted `hold` seconds without a break. A stored hood or roof arms
-    it again, including when the floor stayed green. A flicker with no capture
-    does not toast twice.
+    it again, including when the floor stayed green. A waiting TraceID also arms
+    the next reset after the floor leaves, even if hood and roof were not captured.
     """
     nxt = dict(state)
     if captured_now:
@@ -99,7 +101,7 @@ def step_latch(
         nxt["misses"] = int(nxt["misses"]) + 1
         nxt["greenSince"] = None
         nxt["held"] = False
-        if nxt["misses"] >= MISSES_NEEDED and nxt["announced"] and nxt["sawCapture"]:
+        if nxt["misses"] >= MISSES_NEEDED and nxt["announced"] and (nxt["sawCapture"] or trace_waiting):
             nxt["announced"] = False
     # Hood or roof is stored and the green hold is already satisfied.
     if matched and nxt["held"] and nxt["announced"] and nxt["sawCapture"] and not busy:
@@ -205,6 +207,14 @@ def spot_score(reference: np.ndarray, live: np.ndarray, roi: dict[str, float]) -
     return round(float(max(0.0, scored.max())) * 100, 1)
 
 
+def spots_needed(min_valid: int, roi_count: int) -> int:
+    """Reset cannot ask for more spots than were placed."""
+    needed = max(1, int(min_valid))
+    if roi_count > 0:
+        return min(roi_count, needed)
+    return needed
+
+
 def spots_from_scores(scores: list[float], min_valid: int, match_score: float = MATCH_PERCENT) -> dict[str, Any]:
     """One signal per spot. A spot is identified when its match reaches the reset level."""
     level = match_percent(match_score)
@@ -284,7 +294,7 @@ def read_settings() -> dict[str, Any]:
         min_valid = int(min_valid)
     except (TypeError, ValueError):
         min_valid = DEFAULT_MIN_VALID
-    min_valid = min(MAX_ROIS, max(1, min_valid))
+    min_valid = spots_needed(min(MAX_ROIS, max(1, min_valid)), len(rois))
     image = reference_path()
     return {
         "enabled": bool(doc.get("enabled", False)),
@@ -386,40 +396,47 @@ def check_live(rois: list[dict[str, Any]], min_valid: int, match_score: float = 
 
 
 def _tick() -> None:
-    global _last_frame_id, _latch
+    global _last_frame_id, _last_matched, _latch
     settings = read_settings()
     rois = settings["rois"]
     level = settings["matchScore"]
+    needed = spots_needed(settings["minValid"], len(rois))
     if not rois or not settings["hasImage"]:
-        _remember_spots(spots_from_scores([], settings["minValid"], level))
+        _last_matched = False
+        _remember_spots(spots_from_scores([], needed, level))
         return
     from app.services.camera_feed import preview_array
 
     frame_id, frame = preview_array()
     if frame is None:
-        _remember_spots(spots_from_scores([0.0] * len(rois), settings["minValid"], level))
-        return
-    if frame_id == _last_frame_id:
-        return
-    _last_frame_id = frame_id
-    reference = _cached_reference()
-    if reference is None:
-        _remember_spots(spots_from_scores([0.0] * len(rois), settings["minValid"], level))
-        return
-    result = measure(reference, frame, rois, settings["minValid"], level)
-    _remember_spots(spots_from_scores(result["scores"], settings["minValid"], level))
+        _last_matched = False
+        _remember_spots(spots_from_scores([0.0] * len(rois), needed, level))
+    elif frame_id != _last_frame_id:
+        _last_frame_id = frame_id
+        reference = _cached_reference()
+        if reference is None:
+            _last_matched = False
+            _remember_spots(spots_from_scores([0.0] * len(rois), needed, level))
+        else:
+            result = measure(reference, frame, rois, needed, level)
+            _remember_spots(spots_from_scores(result["scores"], needed, level))
+            _last_matched = bool(result["reset"])
+    # Same camera frame: keep the last match and still count the hold time.
     if not settings["enabled"]:
         return
     from app.services.plc import cycle_flags, note_vehicle_reset
+    from app.services.traceid import current, live_source
 
     flags = cycle_flags()
+    trace_waiting = live_source() and bool(current().get("traceId"))
     _latch, fire = step_latch(
         _latch,
-        bool(result["reset"]),
-        flags["captured"],
+        _last_matched,
+        flags.get("seen") or flags["captured"],
         flags["busy"],
         time.monotonic(),
         float(settings["holdSeconds"]),
+        trace_waiting,
     )
     if fire:
         if not note_vehicle_reset():

@@ -152,6 +152,14 @@ export const SETTING_GROUPS: { title: string; fields: NumberField[] }[] = [
   },
 ];
 
+export type MasterAppliesTo = 'hood' | 'roof' | 'both';
+
+export const MASTER_APPLIES_TO: { value: MasterAppliesTo; label: string }[] = [
+  { value: 'hood', label: 'Hood' },
+  { value: 'roof', label: 'Roof' },
+  { value: 'both', label: 'Both' },
+];
+
 export interface MasterColour {
   id: string;
   name: string;
@@ -159,9 +167,30 @@ export interface MasterColour {
   hex: string;
   /** Only active masters are compared with the measured colour. */
   active: boolean;
+  /** Hood, roof, or both. Missing values count as both. */
+  appliesTo: MasterAppliesTo;
   tolerance: number | null;
   aliases: string[];
   samples: number;
+}
+
+export function parseMasterAppliesTo(value: unknown): MasterAppliesTo {
+  return value === 'hood' || value === 'roof' ? value : 'both';
+}
+
+export function parseMasterColour(data: unknown): MasterColour {
+  const value = (data && typeof data === 'object' ? data : {}) as Partial<MasterColour>;
+  return {
+    id: String(value.id ?? ''),
+    name: String(value.name ?? ''),
+    lab: (Array.isArray(value.lab) ? value.lab : [0, 0, 0]) as [number, number, number],
+    hex: String(value.hex ?? ''),
+    active: value.active !== false,
+    appliesTo: parseMasterAppliesTo(value.appliesTo),
+    tolerance: value.tolerance ?? null,
+    aliases: Array.isArray(value.aliases) ? value.aliases.map(String) : [],
+    samples: Number(value.samples) || 1,
+  };
 }
 
 export interface LegendItem {

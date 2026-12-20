@@ -6,6 +6,7 @@ import { LoginPage } from './pages/LoginPage';
 import { HomePage } from './pages/HomePage';
 import { ReportsPage } from './pages/ReportsPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
+import { ReferencePage } from './pages/ReferencePage';
 import { SettingsPage } from './pages/SettingsPage';
 
 export default function App() {
@@ -20,6 +21,7 @@ export default function App() {
               <Route path="/reports" element={<ReportsPage />} />
               <Route path="/analytics" element={<AnalyticsPage />} />
               <Route element={<ProtectedRoute roles={['admin']} />}>
+                <Route path="/reference" element={<ReferencePage />} />
                 <Route path="/settings" element={<SettingsPage />} />
               </Route>
             </Route>

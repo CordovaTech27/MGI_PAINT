@@ -20,10 +20,11 @@ def _not_found(message: str = "Inspection not found") -> HTTPException:
 def list_inspections(
     from_date: date | None = Query(None, alias="from"),
     to_date: date | None = Query(None, alias="to"),
-    result: Literal["all", "pending", "pass", "fail"] = "all",
+    result: Literal["all", "pending", "pass", "fail", "unscanned"] = "all",
     vin: str | None = Query(None, max_length=40),
     colour: str | None = Query(None, max_length=60),
     panel_type: str | None = Query(None, alias="type", max_length=40),
+    model: str | None = Query(None, max_length=40),
     offset: int = Query(0, ge=0),
     limit: int = Query(60, ge=1, le=inspections.MAX_PAGE),
     _user: dict = Depends(get_current_user),
@@ -39,6 +40,7 @@ def list_inspections(
         offset,
         limit,
         None if not panel_type or panel_type == "all" else panel_type,
+        None if not model or model == "all" else model,
     )
 
 

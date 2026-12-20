@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { api, ColourSettings, DEFAULT_COLOUR_SETTINGS, MasterColour, parseColourSettings } from '../utils/colour';
+import { api, ColourSettings, DEFAULT_COLOUR_SETTINGS, MasterColour, parseColourSettings, parseMasterColour } from '../utils/colour';
 import { ColourSetupModal } from './ColourSetupModal';
 import './ColourSetup.css';
 
@@ -25,7 +25,7 @@ export function ColourSettingsCard() {
         api<MastersResponse>(token, '/api/colour/masters'),
       ]);
       setSettings(parseColourSettings(s));
-      setMasters(m.masters);
+      setMasters((m.masters ?? []).map(parseMasterColour));
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load the colour settings');

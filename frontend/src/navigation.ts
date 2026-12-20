@@ -11,6 +11,7 @@ export const navItems: NavItem[] = [
   { path: '/home', label: 'Home', icon: '⌂' },
   { path: '/reports', label: 'Reports', icon: '▤' },
   { path: '/analytics', label: 'Analytics', icon: '◈' },
+  { path: '/reference', label: 'Reference', icon: '▣', roles: ['admin'] },
   { path: '/settings', label: 'Settings', icon: '⚙', roles: ['admin'] },
 ];
 

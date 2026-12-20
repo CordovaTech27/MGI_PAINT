@@ -76,6 +76,18 @@ npm run start
 
 Then open http://localhost:3001.
 
+## Thin build
+
+Every new thin build must first zip the existing older build. This is an absolute condition. Keep that previous zip as the backup. Do not zip the new latest build as that backup.
+
+Follow `thin-build.md`. Stop the backend first if port 3001 or the camera is in use, then run:
+
+```powershell
+npm run build:thin
+```
+
+A rebuild writes `release/MG-Paint-Thin-<yyyyMMdd-HHmm>.zip` from the older folder, then replaces `release/MG-Paint-Thin/`.
+
 ## Colour & Pearl
 
 Setup: Settings → **Colour & Pearl → Open setup** (admin). Load a test image or use the live frame, place the

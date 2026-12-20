@@ -6,7 +6,7 @@
       details: {...},                 # any other trigger fields, as sent (PLC: distance, position, model)
       source: "manual" | "api" | "plc",   # plc: details.position is "hood" or "roof"
       triggeredAt: <UTC datetime>,
-      status: "pending" | "pass" | "fail",
+      status: "pending" | "pass" | "fail" | "unscanned",
       result: null | {...},           # colour check summary, or hood-reject reason (result.rejected)
       analysis: {...},                # full colour measurement for debugging, see colour/analysis.py
       image: {path, previewPath, thumbPath, filename, folder, width, height, camera, saved, saveError, ...},
@@ -22,7 +22,7 @@ from pymongo import DESCENDING
 
 from app.database import get_db
 
-STATUSES = ("pending", "pass", "fail")
+STATUSES = ("pending", "pass", "fail", "unscanned")
 MAX_PAGE = 200
 # Reads for lists, search and the 1 s live poll leave the long colour analysis out (read it with colour.analysis.get)
 LIGHT = {"analysis": 0}
@@ -66,10 +66,18 @@ def set_image_saved(inspection_id: str, error: str | None) -> None:
 
 
 def set_result(inspection_id: str, status: str, result: dict[str, Any]) -> None:
-    """Store the colour check: `status` is "pass" or "fail"."""
+    """Store the colour check: `status` is "pass", "fail", or "unscanned"."""
     if status not in STATUSES:
         raise ValueError(f"Unknown inspection status {status!r}")
     _collection().update_one({"_id": inspection_id}, {"$set": {"status": status, "result": result}})
+
+
+def update_expected(inspection_id: str, colour: str, finish: str, details: dict[str, Any]) -> None:
+    """Keep the stored expected colour and TraceID details in sync after a re-check."""
+    _collection().update_one(
+        {"_id": inspection_id},
+        {"$set": {"colour": colour, "finish": finish, "details": details}},
+    )
 
 
 def get(inspection_id: str) -> dict[str, Any] | None:
@@ -78,6 +86,10 @@ def get(inspection_id: str) -> dict[str, Any] | None:
 
 def latest() -> dict[str, Any] | None:
     return _collection().find_one(projection=LIGHT, sort=[("triggeredAt", DESCENDING)])
+
+
+def recent(limit: int = 8) -> list[dict[str, Any]]:
+    return list(_collection().find(projection=LIGHT, sort=[("triggeredAt", DESCENDING)]).limit(limit))
 
 
 def _local_day_start(day: date) -> datetime:
@@ -95,7 +107,15 @@ def _counts(match: dict[str, Any]) -> dict[str, int]:
 
 
 def today_counts() -> dict[str, int]:
-    return _counts({"triggeredAt": {"$gte": _local_day_start(datetime.now().date())}})
+    today = datetime.now().date()
+    return _counts(
+        {
+            "triggeredAt": {
+                "$gte": _local_day_start(today),
+                "$lt": _local_day_start(today + timedelta(days=1)),
+            }
+        }
+    )
 
 
 def distinct_colours() -> list[str]:
@@ -118,6 +138,12 @@ def _type_expr() -> dict[str, Any]:
     return {"$cond": {"if": {"$eq": ["$details.falseHood", True]}, "then": "false hood", "else": position}}
 
 
+def distinct_models() -> list[str]:
+    """Every vehicle model stored on an inspection, sorted."""
+    raw = _collection().distinct("details.model")
+    return sorted({str(item).strip() for item in raw if isinstance(item, str) and item.strip()}, key=str.casefold)
+
+
 def distinct_types() -> list[str]:
     """Every type currently stored, sorted. Empty positions are left out."""
     found: set[str] = set()
@@ -137,6 +163,7 @@ def search(
     offset: int,
     limit: int,
     panel_type: str | None = None,
+    model: str | None = None,
 ) -> dict[str, Any]:
     """Records between two station-local dates (both inclusive), newest first."""
     match: dict[str, Any] = {}
@@ -153,14 +180,16 @@ def search(
         match["result.colour"] = colour.strip()
     if panel_type and panel_type.strip() and panel_type.strip().lower() != "all":
         match["$expr"] = {"$eq": [_type_expr(), panel_type.strip()]}
+    if model and model.strip() and model.strip().lower() != "all":
+        match["details.model"] = {"$regex": f"^{re.escape(model.strip())}$", "$options": "i"}
 
-    counts = _counts(match)  # the tiles show every result in the window, whatever the result filter
     if status in STATUSES:
         match["status"] = status
+    counts = _counts(match)  # the tiles follow every applied filter, including result
     limit = max(1, min(limit, MAX_PAGE))
     cursor = _collection().find(match, LIGHT).sort("triggeredAt", DESCENDING).skip(max(0, offset)).limit(limit)
     items = [serialize(doc) for doc in cursor]
-    matched = counts[status] if status in STATUSES else counts["total"]
+    matched = counts["total"]
     return {
         "items": items,
         "counts": counts,
@@ -170,4 +199,5 @@ def search(
         "hasMore": offset + len(items) < matched,
         "colours": distinct_colours(),
         "types": distinct_types(),
+        "models": distinct_models(),
     }

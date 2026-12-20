@@ -16,13 +16,17 @@ sensor reads beyond the hood range on the side away from the roof (the empty-sta
 is not captured twice.
 
 Sequence per vehicle: **hood once → roof once → wait → empty-floor reset → hood again**.
-After hood is taken, further hood readings are ignored and the cycle only looks for roof.
-After roof is taken, the distance reading does not start the next hood. Both points stay
+The sensor still captures hood when no TraceID is scanned, and that inspection is stored as
+crossed without scanning. Roof is captured only for a dual-tone vehicle. For every other
+roof, the trigger is still watched and remembered so the cycle can finish, but no photo is
+taken. If a scan arrives after hood was already captured without one, the cycle continues
+at the roof with the new TraceID. After hood is crossed and roof is crossed, hood is not
+captured again. After roof is captured, the next cycle also waits for the reset point.
+Distance, including a later hood reading, does not start the next hood. Both points stay
 done until the empty-floor reset. That reset clears hood and roof no matter what was
 captured, then waits for hood.
 """
 
-import random
 import threading
 import time
 from collections import deque
@@ -32,6 +36,8 @@ from typing import Any
 
 from app.services.camera_feed import camera_status
 from app.services.plc_settings import TRIGGER_POINTS, read_plc_settings
+from app.services.trace_colours import dual_tone_for
+from app.services.traceid import advance_after_vehicle, apply_traceid, trace_ready
 from app.services.triggers import TriggerError, submit_trigger
 
 try:
@@ -86,25 +92,55 @@ def _waiting_message(points: list[str]) -> str:
     return "Waiting"
 
 
+def _point_done(state: dict[str, Any]) -> bool:
+    """Photo saved, still saving, roof trigger seen without a capture, or the vehicle already left."""
+    if state.get("captured") is not None or state.get("capturing"):
+        return True
+    if state.get("skippedCapture") and state.get("passed"):
+        return True
+    return bool(state.get("passed")) and not state.get("inRange")
+
+
+def _roof_capture_needed(values: dict[str, Any] | None) -> bool:
+    """Only a scanned dual-tone vehicle needs a roof photo."""
+    if not values:
+        return False
+    if values.get("unscanned") or str(values.get("mesError") or "") == "No TraceID has been scanned":
+        return False
+    if values.get("dualTone"):
+        return True
+    # Cycle values can still say single tone after Reference was updated.
+    trace_id = str(values.get("traceId") or values.get("vin") or "").strip()
+    if trace_id and trace_id != "TraceID unavailable":
+        try:
+            return dual_tone_for(trace_id)
+        except Exception:
+            return False
+    return False
+
+
+def _vehicle_seen(cycle: dict[str, Any]) -> bool:
+    """True once the sensor has seen hood or roof on this cycle."""
+    return any(
+        cycle["points"][name].get("passed") or cycle["points"][name].get("captured")
+        for name in TRIGGER_POINTS
+    )
+
+
 def _hood_ready(cycle: dict[str, Any], settings: dict[str, Any]) -> bool:
-    """Hood is done or mid-capture, so roof may start counting."""
+    """Hood is done, mid-capture, or already left, so roof may start counting."""
     if settings["points"]["hood"]["setpoint"] is None:
         return True
-    hood = cycle["points"]["hood"]
-    return hood["captured"] is not None or bool(hood.get("capturing"))
+    return _point_done(cycle["points"]["hood"])
 
 
 def _capture_busy(cycle: dict[str, Any]) -> bool:
     return any(cycle["points"][name].get("capturing") for name in TRIGGER_POINTS)
 
 
-_VIN_CHARS = "ABCDEFGHJKLMNPRSTUVWXYZ0123456789"
-
-
 def _sample_values() -> dict[str, Any]:
-    """Vehicle data for an automatic cycle until VIN, colour and finish come from MES."""
-    vin = "LSKG" + "".join(random.choice(_VIN_CHARS) for _ in range(13))
-    return {"vin": vin, "colour": "Sample", "finish": "Sample", "model": "Sample"}
+    """Vehicle data for one PLC cycle, taken from the current TraceID so hood and roof share it."""
+    return apply_traceid({"finish": "", "model": ""})
 
 
 def _idle_cycle(message: str = "Waiting for the PLC") -> dict[str, Any]:
@@ -124,6 +160,9 @@ def _idle_cycle(message: str = "Waiting for the PLC") -> dict[str, Any]:
                 "error": None,
                 "capturing": False,
                 "needExit": False,
+                "passed": False,
+                "unscanned": False,
+                "skippedCapture": False,
             }
             for name in TRIGGER_POINTS
         },
@@ -142,7 +181,7 @@ class PlcService:
         self._recent: deque[float] = deque(maxlen=AVERAGE_SAMPLES)
         self._arrivals: deque[float] = deque()
         self._cycle = _idle_cycle()
-        # After a successful roof capture, ignore roof (and delay re-arm) until sensor >= reset.
+        # After roof is crossed or captured, ignore hood and roof until the reset point.
         self._roof_locked_until_reset = False
         self._fire_threads: list[threading.Thread] = []
         self._vehicle_reset = {"id": 0, "message": "", "at": None}
@@ -210,12 +249,13 @@ class PlcService:
         return self.status()
 
     def cycle_flags(self) -> dict[str, bool]:
-        """Whether a hood or roof is saved, and whether a capture is still in progress."""
+        """Whether the vehicle was seen, and whether a capture is still in progress."""
         with self._lock:
             points = self._cycle["points"]
             return {
                 "busy": _capture_busy(self._cycle),
                 "captured": any(points[name].get("captured") for name in TRIGGER_POINTS),
+                "seen": _vehicle_seen(self._cycle),
             }
 
     def note_vehicle_reset(self) -> bool:
@@ -228,7 +268,9 @@ class PlcService:
             settings = self._settings or read_plc_settings()
             calibrated = _calibrated(settings)
             self._roof_locked_until_reset = False
-            # A new vehicle: do not keep the VIN from the cycle that just finished.
+            # Reset always ends the current TraceID: promote the buffer, or clear current.
+            # This includes a scan that never reached hood or roof.
+            advance_after_vehicle()
             values = _sample_values()
             if calibrated:
                 self._arm_locked(values, calibrated)
@@ -253,6 +295,39 @@ class PlcService:
             "message": _waiting_message(points),
         }
         print(f"PLC cycle armed for VIN {values['vin']} ({', '.join(points)})", flush=True)
+
+    def note_traceid_ready(self) -> None:
+        """A live scan filled the current TraceID. Continue from the point the vehicle is at."""
+        with self._lock:
+            if not self._cycle.get("armed") and not self._cycle.get("id"):
+                return
+            hood = self._cycle["points"]["hood"]
+            roof = self._cycle["points"]["roof"]
+            if hood.get("captured") or hood.get("capturing"):
+                if not roof.get("captured") and not roof.get("passed"):
+                    self._cycle["values"] = _sample_values()
+                return
+            values = _sample_values()
+            self._cycle["values"] = values
+            roof_left = bool(roof.get("passed")) and not roof.get("inRange")
+            if roof.get("captured") or roof_left or self._roof_locked_until_reset:
+                self._cycle["message"] = "Waiting for reset"
+            elif _point_done(hood):
+                self._cycle["message"] = "Waiting for roof"
+            else:
+                self._cycle["message"] = "Waiting for hood"
+
+    def note_traceid_cleared(self) -> None:
+        """Manual clear. If hood has not fired, drop the old TraceID from this cycle."""
+        with self._lock:
+            hood = self._cycle["points"]["hood"]
+            if hood.get("captured") or hood.get("capturing"):
+                return
+            if not self._cycle.get("armed") and not self._cycle.get("id"):
+                return
+            self._cycle["values"] = _sample_values()
+            if self._cycle.get("armed"):
+                self._cycle["message"] = "Waiting for TraceID scan"
 
     # ── PLC thread ──
 
@@ -356,12 +431,19 @@ class PlcService:
                 if name == "roof" and self._roof_locked_until_reset:
                     state["count"] = 0
                     continue
-                # Strict order: hood first (captured or still saving), then roof.
+                # Strict order: hood first (captured, saving, or already left), then roof.
                 if name == "roof" and not hood_ready:
                     state["count"] = 0
                     continue
-                # Hood is once per vehicle. A later hood reading stays ignored until reset.
-                if name == "hood" and (state["captured"] or roof_point["captured"] or self._roof_locked_until_reset):
+                # Hood is once per vehicle. After roof is crossed or captured, wait for reset.
+                if name == "hood" and (
+                    state.get("captured")
+                    or roof_point.get("captured")
+                    or roof_point.get("passed")
+                    or roof_point.get("skippedCapture")
+                    or self._roof_locked_until_reset
+                    or (state.get("passed") and not inside)
+                ):
                     state["count"] = 0
                     continue
                 if (
@@ -369,6 +451,7 @@ class PlcService:
                     or state["captured"]
                     or state.get("capturing")
                     or point["setpoint"] is None
+                    or (name == "roof" and state.get("passed") and not inside)
                 ):
                     state["count"] = 0
                     continue
@@ -381,26 +464,70 @@ class PlcService:
                     state["needExit"] = False
                 state["count"] = state["count"] + 1 if inside else 0
                 if state["count"] >= settings["stableSamples"]:
-                    # Claim the point now so the PLC keeps reading while the camera saves.
-                    state["capturing"] = True
+                    state["passed"] = True
                     state["count"] = 0
+                    if name == "roof" and state.get("captured"):
+                        continue
+                    # Single-tone, unscanned, or unknown roof: keep the trigger, skip the photo.
+                    if name == "roof" and not _roof_capture_needed(cycle.get("values")):
+                        state["skippedCapture"] = True
+                        state["unscanned"] = not trace_ready()
+                        state["capturing"] = False
+                        self._roof_locked_until_reset = True
+                        cycle["armed"] = False
+                        cycle["waitingClear"] = True
+                        cycle["clearCount"] = 0
+                        cycle["message"] = (
+                            "Crossed without scanning. Waiting for reset"
+                            if state["unscanned"]
+                            else "Not Applicable for single tone. Waiting for reset"
+                        )
+                        print("PLC roof trigger seen; capture skipped because the vehicle is not dual tone", flush=True)
+                        continue
+                    # Capture hood even without a TraceID so Home can record crossed without scanning.
+                    state["capturing"] = True
                     state["error"] = None
+                    state["unscanned"] = not trace_ready()
                     due.append(name)
                     if name == "hood":
                         cycle["message"] = "Hood capturing. Waiting for roof"
                         hood_ready = True
 
             waiting = cycle["waitingClear"] or cycle["id"] is None  # after a vehicle, or at startup
-            roof_held = self._roof_locked_until_reset or cycle["points"]["roof"]["captured"] is not None
+            roof_point_state = cycle["points"]["roof"]
+            roof_held = (
+                self._roof_locked_until_reset
+                or roof_point_state["captured"] is not None
+                or (
+                    bool(roof_point_state.get("passed"))
+                    and not roof_point_state.get("inRange")
+                    and not roof_point_state.get("capturing")
+                )
+            )
             if not cycle["armed"] and cycle["id"] is None and not calibrated:
                 # nothing can run yet: say why, so an idle station is never a mystery
                 cycle["message"] = "Calibrate the hood and roof triggers in Settings → PLC to start"
             if roof_held:
                 # Hood and roof are done. Distance must not start the next hood.
+                self._roof_locked_until_reset = True
                 cycle["armed"] = False
                 cycle["waitingClear"] = True
                 cycle["clearCount"] = 0
-                cycle["message"] = "Roof captured. Waiting for reset"
+                roof_state = cycle["points"]["roof"]
+                if roof_state.get("captured"):
+                    cycle["message"] = (
+                        "Crossed without scanning. Waiting for reset"
+                        if roof_state.get("unscanned")
+                        else "Roof captured. Waiting for reset"
+                    )
+                elif roof_state.get("skippedCapture"):
+                    cycle["message"] = (
+                        "Crossed without scanning. Waiting for reset"
+                        if roof_state.get("unscanned")
+                        else "Not Applicable for single tone. Waiting for reset"
+                    )
+                else:
+                    cycle["message"] = "Waiting for reset"
             elif not cycle["armed"] and waiting and calibrated:
                 if not cycle["waitingClear"]:
                     cycle["waitingClear"] = True
@@ -461,6 +588,14 @@ class PlcService:
                 return
             state["error"] = None
             state["needExit"] = False
+            state["passed"] = True
+            details = record.get("details") if isinstance(record.get("details"), dict) else {}
+            state["unscanned"] = bool(
+                state.get("unscanned")
+                or values.get("unscanned")
+                or details.get("unscanned")
+                or str(details.get("mesError") or values.get("mesError") or "") == "No TraceID has been scanned"
+            )
             state["captured"] = {"id": record["id"], "at": _now()}
             if name == "roof":
                 self._roof_locked_until_reset = True
@@ -469,16 +604,22 @@ class PlcService:
             remaining = [
                 point
                 for point in _calibrated(settings)
-                if not self._cycle["points"][point]["captured"]
-                and not self._cycle["points"][point].get("capturing")
+                if not _point_done(self._cycle["points"][point])
             ]
             if remaining:
-                self._cycle["message"] = f"{name.capitalize()} captured. Waiting for {' and '.join(remaining)}"
+                if state.get("unscanned"):
+                    self._cycle["message"] = f"Crossed without scanning. Waiting for {' and '.join(remaining)}"
+                else:
+                    self._cycle["message"] = f"{name.capitalize()} captured. Waiting for {' and '.join(remaining)}"
             else:
                 self._cycle["armed"] = False
                 self._cycle["waitingClear"] = True
                 self._cycle["clearCount"] = 0
-                self._cycle["message"] = "Roof captured. Waiting for reset"
+                self._cycle["message"] = (
+                    "Crossed without scanning. Waiting for reset"
+                    if state.get("unscanned")
+                    else "Roof captured. Waiting for reset"
+                )
         print(f"PLC {name} trigger fired: inspection {record['id']}", flush=True)
 
 
@@ -512,4 +653,12 @@ def cycle_flags() -> dict[str, bool]:
 
 def note_vehicle_reset() -> bool:
     return _service.note_vehicle_reset()
+
+
+def note_traceid_ready() -> None:
+    _service.note_traceid_ready()
+
+
+def note_traceid_cleared() -> None:
+    _service.note_traceid_cleared()
 

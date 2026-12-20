@@ -29,6 +29,12 @@ export interface PlcPointState {
   error: string | null;
   /** True while the camera is still saving this point's frame. */
   capturing?: boolean;
+  /** Sensor already saw this point, even if the photo was not taken. */
+  passed?: boolean;
+  /** True when this point fired with no TraceID scan. */
+  unscanned?: boolean;
+  /** Roof trigger was seen, but no photo was taken because the vehicle is not dual tone. */
+  skippedCapture?: boolean;
 }
 
 export interface PlcCycle {

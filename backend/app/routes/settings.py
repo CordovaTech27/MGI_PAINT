@@ -38,6 +38,31 @@ from app.services.general_settings import (
     serialize_general_settings,
     validate_folder_path,
 )
+from app.services.mes import MesError, align_mapping, map_xml, mes_status, restart_mes
+from app.services.mes_settings import (
+    MAPPING_KEYS,
+    read_mes_settings,
+    save_mes_settings,
+    validate_mes_settings,
+)
+from app.services.trace_colours import TraceColourError, create as create_trace_colour
+from app.services.trace_colours import delete as delete_trace_colour
+from app.services.trace_colours import list_colour_names, list_mappings, read_reference, save_reference
+from app.services.trace_excel import TraceExcelError, parse_reference_file
+from app.services.trace_colours import set_active as set_trace_colour_active
+from app.services.trace_colours import update as update_trace_colour
+from app.services.trace_models import create as create_trace_model
+from app.services.trace_models import delete as delete_trace_model
+from app.services.trace_models import list_mappings as list_model_mappings
+from app.services.trace_models import list_model_names
+from app.services.trace_models import update as update_trace_model
+from app.services.traceid import refresh_current_colour, restart_traceid
+from app.services.traceid_serial import serial_status
+from app.services.traceid_settings import (
+    read_traceid_settings,
+    save_traceid_settings,
+    validate_traceid_settings,
+)
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -345,6 +370,287 @@ async def upload_vehicle_reset_image(request: Request, admin: dict = Depends(req
         return save_image(data)
     except ValueError as exc:
         raise _vehicle_reset_error(exc) from exc
+
+
+class MesMappingUpdate(BaseModel):
+    vin: str = ""
+    colour: str = ""
+    traceId: str = ""
+    vsn: str = ""
+
+
+class MesSettingsUpdate(BaseModel):
+    source: str = "simulator"
+    host: str = "0.0.0.0"
+    port: int = 8765
+    mapping: MesMappingUpdate = MesMappingUpdate()
+    sampleXml: str = ""
+
+
+class MesPreviewBody(BaseModel):
+    xml: str = ""
+    mapping: MesMappingUpdate | None = None
+
+
+@router.get("/mes")
+def get_mes_settings(_user: dict = Depends(get_current_user)):
+    return {**read_mes_settings(), "runtime": mes_status()}
+
+
+@router.put("/mes")
+def update_mes_settings(body: MesSettingsUpdate, admin: dict = Depends(require_admin)):
+    payload = {
+        "source": body.source.strip().lower(),
+        "host": body.host.strip(),
+        "port": body.port,
+        "mapping": {key: getattr(body.mapping, key).strip() for key in MAPPING_KEYS},
+        "sampleXml": body.sampleXml,
+    }
+    validation_error = validate_mes_settings(payload)
+    if validation_error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"error": validation_error})
+    try:
+        payload["mapping"] = align_mapping(payload["sampleXml"], payload["mapping"])["mapping"]
+    except MesError:
+        pass
+    saved = save_mes_settings(
+        payload,
+        {"updatedAt": datetime.now(timezone.utc), "updatedBy": admin["id"]},
+    )
+    restart_mes()
+    return {**saved, "runtime": mes_status()}
+
+
+@router.post("/mes/align")
+def align_mes_mapping(body: MesPreviewBody, _user: dict = Depends(get_current_user)):
+    settings = read_mes_settings()
+    mapping = (
+        {key: getattr(body.mapping, key).strip() for key in MAPPING_KEYS}
+        if body.mapping is not None
+        else settings["mapping"]
+    )
+    xml_text = body.xml.strip() or settings["sampleXml"]
+    try:
+        return align_mapping(xml_text, mapping)
+    except MesError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"error": str(exc)}) from exc
+
+
+@router.post("/mes/preview")
+def preview_mes_mapping(body: MesPreviewBody, _user: dict = Depends(get_current_user)):
+    settings = read_mes_settings()
+    mapping = (
+        {key: getattr(body.mapping, key).strip() for key in MAPPING_KEYS}
+        if body.mapping is not None
+        else settings["mapping"]
+    )
+    xml_text = body.xml.strip() or settings["sampleXml"]
+    try:
+        mapped = map_xml(xml_text, mapping)
+    except MesError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"error": str(exc)}) from exc
+    return {"mapped": mapped["mapped"], "json": mapped["json"], "xml": mapped["xml"]}
+
+
+class TraceIdSettingsUpdate(BaseModel):
+    source: str = "simulator"
+    scanner: str = "hid"
+    comPort: str = ""
+    baudRate: int = 9600
+
+
+class TraceColourBody(BaseModel):
+    colour: str = Field(..., min_length=1, max_length=80)
+    code: str = ""
+    traceId: str = ""
+    sampleTraceId: str = ""
+    digits: list[int] = []
+    dualTone: bool = False
+    roofColour: str = ""
+    finish: str = ""
+    roofFinish: str = ""
+    active: bool | None = None
+
+
+class TraceColourActiveBody(BaseModel):
+    active: bool
+
+
+class TraceReferenceBody(BaseModel):
+    sampleTraceId: str = ""
+    digits: list[int] = []
+    modelDigits: list[int] = []
+
+
+class TraceModelBody(BaseModel):
+    model: str = Field(..., min_length=1, max_length=40)
+    code: str = ""
+    traceId: str = ""
+    sampleTraceId: str = ""
+    digits: list[int] = []
+
+
+@router.get("/traceid")
+def get_traceid_settings(_user: dict = Depends(get_current_user)):
+    return {**read_traceid_settings(), "serial": serial_status()}
+
+
+@router.put("/traceid")
+def update_traceid_settings(body: TraceIdSettingsUpdate, admin: dict = Depends(require_admin)):
+    payload = {
+        "source": body.source.strip().lower(),
+        "scanner": body.scanner.strip().lower(),
+        "comPort": body.comPort.strip().upper(),
+        "baudRate": body.baudRate,
+    }
+    validation_error = validate_traceid_settings(payload)
+    if validation_error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"error": validation_error})
+    saved = save_traceid_settings(
+        payload,
+        {"updatedAt": datetime.now(timezone.utc), "updatedBy": admin["id"]},
+    )
+    restart_traceid()
+    return {**saved, "serial": serial_status()}
+
+
+@router.get("/trace-colours")
+def get_trace_colours(_user: dict = Depends(get_current_user)):
+    return {
+        "mappings": list_mappings(),
+        "modelMappings": list_model_mappings(),
+        "reference": read_reference(),
+        "colours": list_colour_names(),
+        "models": list_model_names(),
+    }
+
+
+@router.post("/trace-reference/excel")
+async def upload_trace_reference_excel(request: Request, _admin: dict = Depends(require_admin)):
+    """Read TraceID rows from an uploaded Excel or CSV so the Add form can fill from them."""
+    data = await request.body()
+    filename = request.headers.get("x-filename") or "reference.xlsx"
+    try:
+        rows = parse_reference_file(data, filename)
+    except TraceExcelError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"error": str(exc)}) from exc
+    return {"rows": rows, "count": len(rows), "filename": filename}
+
+
+@router.put("/trace-reference")
+def update_trace_reference(body: TraceReferenceBody, admin: dict = Depends(require_admin)):
+    try:
+        saved = save_reference(body.sampleTraceId, body.digits, admin["id"], body.modelDigits or None)
+    except TraceColourError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"error": str(exc)}) from exc
+    refresh_current_colour()
+    return saved
+
+
+@router.post("/trace-colours")
+def add_trace_colour(body: TraceColourBody, admin: dict = Depends(require_admin)):
+    try:
+        created = create_trace_colour(
+            body.sampleTraceId or body.code or body.traceId,
+            body.colour,
+            admin["id"],
+            sample_trace_id=body.sampleTraceId or body.traceId,
+            digits=body.digits or None,
+            dual_tone=body.dualTone,
+            roof_colour=body.roofColour,
+            finish=body.finish,
+            roof_finish=body.roofFinish,
+            active=True if body.active is None else body.active,
+        )
+    except TraceColourError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"error": str(exc)}) from exc
+    refresh_current_colour()
+    return created
+
+
+@router.put("/trace-colours/{mapping_id}")
+def edit_trace_colour(mapping_id: str, body: TraceColourBody, admin: dict = Depends(require_admin)):
+    try:
+        saved = update_trace_colour(
+            mapping_id,
+            body.sampleTraceId or body.code or body.traceId,
+            body.colour,
+            admin["id"],
+            sample_trace_id=body.sampleTraceId or body.traceId,
+            digits=body.digits or None,
+            dual_tone=body.dualTone,
+            roof_colour=body.roofColour,
+            finish=body.finish,
+            roof_finish=body.roofFinish,
+            active=body.active,
+        )
+    except TraceColourError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"error": str(exc)}) from exc
+    refresh_current_colour()
+    return saved
+
+
+@router.put("/trace-colours/{mapping_id}/active")
+def edit_trace_colour_active(mapping_id: str, body: TraceColourActiveBody, admin: dict = Depends(require_admin)):
+    try:
+        saved = set_trace_colour_active(mapping_id, body.active, admin["id"])
+    except TraceColourError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"error": str(exc)}) from exc
+    refresh_current_colour()
+    return saved
+
+
+@router.delete("/trace-colours/{mapping_id}")
+def remove_trace_colour(mapping_id: str, _admin: dict = Depends(require_admin)):
+    try:
+        delete_trace_colour(mapping_id)
+    except TraceColourError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"error": str(exc)}) from exc
+    refresh_current_colour()
+    return {"ok": True}
+
+
+@router.post("/trace-models")
+def add_trace_model(body: TraceModelBody, admin: dict = Depends(require_admin)):
+    try:
+        created = create_trace_model(
+            body.sampleTraceId or body.code or body.traceId,
+            body.model,
+            admin["id"],
+            sample_trace_id=body.sampleTraceId or body.traceId,
+            digits=body.digits or None,
+        )
+    except TraceColourError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"error": str(exc)}) from exc
+    refresh_current_colour()
+    return created
+
+
+@router.put("/trace-models/{mapping_id}")
+def edit_trace_model(mapping_id: str, body: TraceModelBody, admin: dict = Depends(require_admin)):
+    try:
+        saved = update_trace_model(
+            mapping_id,
+            body.sampleTraceId or body.code or body.traceId,
+            body.model,
+            admin["id"],
+            sample_trace_id=body.sampleTraceId or body.traceId,
+            digits=body.digits or None,
+        )
+    except TraceColourError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"error": str(exc)}) from exc
+    refresh_current_colour()
+    return saved
+
+
+@router.delete("/trace-models/{mapping_id}")
+def remove_trace_model(mapping_id: str, _admin: dict = Depends(require_admin)):
+    try:
+        delete_trace_model(mapping_id)
+    except TraceColourError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"error": str(exc)}) from exc
+    refresh_current_colour()
+    return {"ok": True}
 
 
 @router.get("/vehicle-reset/image")

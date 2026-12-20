@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from app.config import PORT
 from app.database import close_mongo, connect_mongo
 from app.paths import get_web_dir
-from app.routes import auth, camera, colour, inspections, plc, settings, triggers
+from app.routes import auth, camera, colour, inspections, plc, settings, traceid, triggers
 from app.seed import seed_users
 from app.services.camera_feed import start_camera_feed, stop_camera_feed
 from app.services.colour.hook import start_colour_hook, stop_colour_hook
@@ -16,6 +16,7 @@ from app.services.colour.masters import ensure_indexes as ensure_master_indexes
 from app.services.light import start_light_service, stop_light_service
 from app.services.plc import start_plc, stop_plc
 from app.services.vehicle_reset import start_vehicle_reset, stop_vehicle_reset
+from app.services.traceid import start_traceid, stop_traceid
 from app.services.triggers import start_triggers
 from app.spa_static import SPAStaticFiles
 
@@ -29,10 +30,12 @@ async def lifespan(_app: FastAPI):
     start_camera_feed()
     start_colour_hook()
     start_triggers()
+    start_traceid()
     start_plc()
     start_vehicle_reset()
     yield
     stop_vehicle_reset()
+    stop_traceid()
     stop_plc()
     stop_colour_hook()
     stop_camera_feed()
@@ -80,6 +83,7 @@ app.include_router(triggers.router)
 app.include_router(inspections.router)
 app.include_router(colour.router)
 app.include_router(plc.router)
+app.include_router(traceid.router)
 
 _web_dir = get_web_dir()
 if _web_dir is not None:

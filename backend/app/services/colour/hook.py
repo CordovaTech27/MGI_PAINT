@@ -18,10 +18,35 @@ import numpy as np
 from app.services import inspections
 from app.services.colour import analysis as colour_analysis
 from app.services.colour import check
-from app.services.colour.masters import current_masters
+from app.services.colour.masters import current_masters, masters_for_position
 from app.services.colour.settings import current_settings, engine_settings
 
 QUEUE_SIZE = 4  # a 12 MP frame is ~37 MB, so the queue is small on purpose
+UNSCANNED_REASON = "Crossed without scanning"
+SINGLE_TONE_ROOF_REASON = "Not Applicable for single tone"
+
+
+def apply_skip_outcome(
+    status: str,
+    result: dict[str, Any],
+    *,
+    unscanned: bool,
+    skip_colour_check: bool,
+    position: str,
+) -> tuple[str, dict[str, Any]]:
+    """Keep the measured colour, but do not pass/fail when there was no scan or a single-tone roof."""
+    if unscanned:
+        result["skipped"] = True
+        result["unscanned"] = True
+        result["reason"] = UNSCANNED_REASON
+        result["masterMatched"] = None
+        return "unscanned", result
+    if skip_colour_check:
+        result["skipped"] = True
+        result["reason"] = SINGLE_TONE_ROOF_REASON
+        result["masterMatched"] = None
+        return "pass", result
+    return status, result
 
 
 @dataclass
@@ -64,11 +89,11 @@ def run_check(
     context = {**(context or {}), "position": position}
     settings = current_settings()
     es = engine_settings(settings, position)
-    masters = current_masters()
+    masters = masters_for_position(current_masters(), position)
 
     def work() -> tuple[dict[str, Any], str, dict[str, Any]]:
-        reading = check.read_frame(frame, es, masters)
-        status, result = check.evaluate(reading, expected, masters)
+        reading = check.read_frame(frame, es, masters, check_finish=position != "roof")
+        status, result = check.evaluate(reading, expected, masters, position=position)
         result["position"] = position
         return reading, status, result
 
@@ -96,6 +121,7 @@ def _failed(reason: str, position: str, expected: dict[str, Any]) -> dict[str, A
         "expected": {"colour": expected.get("colour", ""), "finish": expected.get("finish", "")},
         "reason": reason,
         "position": position,
+        "masterMatched": False,
     }
 
 
@@ -117,6 +143,13 @@ def _process(job: _Job) -> None:
         reason = f"Colour check failed: {str(exc) or exc.__class__.__name__}"
         print(f"Inspection {job.inspection_id}: {reason}", flush=True)
         status, result = "fail", _failed(reason, job.position, job.expected)
+    status, result = apply_skip_outcome(
+        status,
+        result,
+        unscanned=bool(job.expected.get("unscanned") or job.context.get("unscanned")),
+        skip_colour_check=bool(job.expected.get("skipColourCheck") or job.context.get("skipColourCheck")),
+        position=job.position,
+    )
     try:
         inspections.set_result(job.inspection_id, status, result)
     except Exception as exc:
@@ -184,7 +217,14 @@ def submit(
     except queue.Full:
         reason = "Colour check busy: too many frames waiting"
         try:
-            inspections.set_result(inspection_id, "fail", _failed(reason, position, expected))
+            status, result = apply_skip_outcome(
+                "fail",
+                _failed(reason, position, expected),
+                unscanned=bool(expected.get("unscanned") or (context or {}).get("unscanned")),
+                skip_colour_check=bool(expected.get("skipColourCheck") or (context or {}).get("skipColourCheck")),
+                position=position,
+            )
+            inspections.set_result(inspection_id, status, result)
             if on_done is not None:
                 on_done(inspection_id)
         except Exception as exc:

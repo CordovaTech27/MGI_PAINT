@@ -1,6 +1,6 @@
 import type { RoiBox } from './colour';
 
-export type InspectionStatus = 'pending' | 'pass' | 'fail';
+export type InspectionStatus = 'pending' | 'pass' | 'fail' | 'unscanned';
 
 export interface InspectionImage {
   id: string;
@@ -30,6 +30,8 @@ export interface InspectionResult {
   tolerance?: number | null;
   /** MATCH | AMBIGUOUS | NO MATCH | NO READING */
   matchStatus?: string;
+  /** True when the measured colour matched a master within tolerance. */
+  masterMatched?: boolean;
   /** Why the check failed; empty when it passed. */
   reason?: string;
   warning?: string;
@@ -77,6 +79,10 @@ export interface InspectionResult {
   minValidRois?: number;
   recheckedAt?: string;
   durationMs?: number;
+  /** True when a single-tone roof was captured and the colour was not checked. */
+  skipped?: boolean;
+  /** True when the vehicle went through without a TraceID scan. */
+  unscanned?: boolean;
 }
 
 export interface LabValue {
@@ -113,10 +119,13 @@ export interface InspectionCounts {
   pending: number;
   pass: number;
   fail: number;
+  unscanned: number;
 }
 
 export interface TriggerState {
   latest: InspectionRecord | null;
+  hood: InspectionRecord | null;
+  roof: InspectionRecord | null;
   today: InspectionCounts | null;
 }
 
@@ -127,15 +136,33 @@ export interface InspectionPage {
   hasMore: boolean;
   colours: string[];
   types: string[];
+  models: string[];
 }
 
 export const STATUS_LABEL: Record<InspectionStatus, string> = {
   pending: 'PENDING',
   pass: 'PASS',
   fail: 'FAIL',
+  unscanned: 'Crossed without scanning',
 };
 
-export const EMPTY_COUNTS: InspectionCounts = { total: 0, pending: 0, pass: 0, fail: 0 };
+export const UNSCANNED_LABEL = 'Crossed without scanning';
+export const SINGLE_TONE_ROOF_LABEL = 'Not Applicable for single tone';
+
+export const EMPTY_COUNTS: InspectionCounts = { total: 0, pending: 0, pass: 0, fail: 0, unscanned: 0 };
+
+export function masterMatchBadge(result: InspectionResult | null | undefined): 'pass' | 'fail' | null {
+  if (!result) return null;
+  if (result.masterMatched === true) return 'pass';
+  if (result.masterMatched === false) return 'fail';
+  if (result.matchStatus === 'MATCH' || result.matchStatus === 'AMBIGUOUS') return 'pass';
+  if (result.matchStatus) return 'fail';
+  return null;
+}
+
+export function mesText(details: Record<string, unknown> | null | undefined, key: string): string | null {
+  return text(details?.[key]);
+}
 
 export function text(value: unknown): string | null {
   if (typeof value === 'string') return value.trim() || null;
@@ -149,6 +176,86 @@ export function inspectionType(record: InspectionRecord): string | null {
   return text(record.details?.position);
 }
 
+function detailFlag(record: InspectionRecord, key: string): boolean {
+  return record.details?.[key] === true;
+}
+
+function mesErrorText(record: InspectionRecord): string {
+  return text(record.details?.mesError) ?? '';
+}
+
+/** Vehicle went through a PLC/manual trigger with no TraceID scan. */
+export function isProcessedWithoutScanning(record: InspectionRecord | null | undefined): boolean {
+  if (!record) return false;
+  if (record.status === 'unscanned' || record.result?.unscanned === true || detailFlag(record, 'unscanned')) return true;
+  return mesErrorText(record) === 'No TraceID has been scanned';
+}
+
+function inspectionPosition(record: InspectionRecord): string {
+  return (inspectionType(record) ?? text(record.result?.position) ?? '').toLowerCase();
+}
+
+export function isRoofInspection(record: InspectionRecord | null | undefined): boolean {
+  return Boolean(record) && inspectionPosition(record as InspectionRecord) === 'roof';
+}
+
+/** Hood may show Pearl/Candy with the colour. Roof shows the paint colour only. */
+export function inspectionColourLabel(record: InspectionRecord | null | undefined): string | null {
+  const result = record?.result;
+  if (!result?.colour) return null;
+  if (!isRoofInspection(record) && result.finish) return `${result.finish} ${result.colour}`;
+  return result.colour;
+}
+
+export function inspectionShowsFinish(record: InspectionRecord | null | undefined): boolean {
+  return Boolean(record?.result?.finish) && !isRoofInspection(record);
+}
+
+/** No TraceID on this inspection: tone is unknown, so the roof is not marked single-tone NA. */
+export function isTraceIdMissing(record: InspectionRecord | null | undefined): boolean {
+  return isProcessedWithoutScanning(record);
+}
+
+/** Reports re-run stores a real colour result, including on a single-tone roof. */
+export function roofColourCheckedOnRecheck(record: InspectionRecord | null | undefined): boolean {
+  if (!record?.result?.recheckedAt) return false;
+  if (isProcessedWithoutScanning(record)) return false;
+  if (record.result.skipped === true || record.result.unscanned === true) return false;
+  return true;
+}
+
+/** Single-tone roof: colour is not checked. Dual-tone roof still has a colour result. */
+export function isSingleToneRoofNotApplicable(record: InspectionRecord | null | undefined): boolean {
+  if (!record || isProcessedWithoutScanning(record)) return false;
+  if (roofColourCheckedOnRecheck(record)) return false;
+  if (inspectionPosition(record) !== 'roof') return false;
+  if (record.details?.dualTone === true) return false;
+  if (record.result?.skipped === true || detailFlag(record, 'skipColourCheck')) return true;
+  const reason = (record.result?.reason ?? '').toLowerCase();
+  if (reason.includes('single tone') || reason.includes('not applicable for single tone')) return true;
+  return record.details?.dualTone === false;
+}
+
+/** Roof colour is checked only for a scanned dual-tone vehicle. */
+export function isRoofWithoutColourCheck(record: InspectionRecord | null | undefined): boolean {
+  if (!record) return false;
+  if (inspectionPosition(record) !== 'roof') return false;
+  if (roofColourCheckedOnRecheck(record)) return false;
+  return !(record.details?.dualTone === true && !isProcessedWithoutScanning(record));
+}
+
+export function inspectionStatusLabel(record: InspectionRecord): string {
+  if (isProcessedWithoutScanning(record)) return UNSCANNED_LABEL;
+  if (isSingleToneRoofNotApplicable(record)) return SINGLE_TONE_ROOF_LABEL;
+  return STATUS_LABEL[record.status] ?? record.status;
+}
+
+export function inspectionStatusTone(record: InspectionRecord): InspectionStatus | 'note' {
+  if (isProcessedWithoutScanning(record)) return 'unscanned';
+  if (isSingleToneRoofNotApplicable(record)) return 'note';
+  return record.status;
+}
+
 /** First letter only, so a value from the database reads as a label. */
 export function typeLabel(value: string): string {
   return value ? value.charAt(0).toUpperCase() + value.slice(1) : value;
@@ -156,7 +263,7 @@ export function typeLabel(value: string): string {
 
 export function sourceLabel(source: string): string {
   if (source === 'manual') return 'Manual';
-  if (source === 'api') return 'MES';
+  if (source === 'api') return 'TraceID';
   if (source === 'plc') return 'PLC';
   if (source === 'file') return 'File';
   return source;
@@ -223,12 +330,19 @@ function counts(data: unknown): InspectionCounts | null {
     pending: value.pending ?? 0,
     pass: value.pass ?? 0,
     fail: value.fail ?? 0,
+    unscanned: value.unscanned ?? 0,
   };
+}
+
+function inspectionOrNull(value: unknown): InspectionRecord | null {
+  return value && typeof value === 'object' ? (value as InspectionRecord) : null;
 }
 
 export function parseTriggerState(data: Record<string, unknown>): TriggerState {
   return {
-    latest: data.latest && typeof data.latest === 'object' ? (data.latest as InspectionRecord) : null,
+    latest: inspectionOrNull(data.latest),
+    hood: inspectionOrNull(data.hood),
+    roof: inspectionOrNull(data.roof),
     today: counts(data.today),
   };
 }
@@ -241,5 +355,6 @@ export function parseInspectionPage(data: Record<string, unknown>): InspectionPa
     hasMore: data.hasMore === true,
     colours: Array.isArray(data.colours) ? data.colours.filter((c): c is string => typeof c === 'string') : [],
     types: Array.isArray(data.types) ? data.types.filter((item): item is string => typeof item === 'string' && item.trim() !== '') : [],
+    models: Array.isArray(data.models) ? data.models.filter((item): item is string => typeof item === 'string' && item.trim() !== '') : [],
   };
 }

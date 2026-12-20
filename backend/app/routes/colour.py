@@ -20,7 +20,7 @@ from app.services import inspections
 from app.services.camera_feed import capture_frame
 from app.services.colour import analysis as colour_analysis
 from app.services.colour import check, engine, masters, samples
-from app.services.colour.hook import run_check, store_analysis
+from app.services.colour.hook import apply_skip_outcome, run_check, store_analysis
 from app.services.colour.settings import (
     POSITIONS,
     default_colour_settings,
@@ -32,6 +32,7 @@ from app.services.colour.settings import (
     validate_colour_settings,
 )
 from app.services import model_roi as model_roi_store
+from app.services.traceid import refresh_stored_inspection
 
 router = APIRouter(tags=["colour"])
 
@@ -156,6 +157,7 @@ class MasterBody(BaseModel):
     tolerance: float | None = None
     aliases: list[str] = []
     active: bool = True
+    appliesTo: Literal["hood", "roof", "both"] = "both"
 
 
 class MasterUpdate(BaseModel):
@@ -165,6 +167,7 @@ class MasterUpdate(BaseModel):
     active: bool | None = None
     tolerance: float | None = None
     aliases: list[str] | None = None
+    appliesTo: Literal["hood", "roof", "both"] | None = None
 
 
 @router.get("/api/colour/masters")
@@ -287,8 +290,8 @@ def measure_sample(sample_id: str, body: MeasureBody = Body(default_factory=Meas
     frame = _frame(sample_id)
     settings = _merged(body.settings)
     es = engine_settings(settings, body.position)
-    library = masters.current_masters()
-    reading = check.read_frame(frame, es, library)
+    library = masters.masters_for_position(masters.current_masters(), body.position)
+    reading = check.read_frame(frame, es, library, check_finish=body.position != "roof")
     out: dict[str, Any] = {
         "reading": reading,
         "images": {"paint": None, "grain": None, "validity": None},
@@ -296,7 +299,7 @@ def measure_sample(sample_id: str, body: MeasureBody = Body(default_factory=Meas
         "position": body.position,
     }
     if body.expected is not None:
-        verdict, result = check.evaluate(reading, body.expected.model_dump(), library)
+        verdict, result = check.evaluate(reading, body.expected.model_dump(), library, position=body.position)
         out["status"], out["result"] = verdict, result
     return out
 
@@ -408,10 +411,48 @@ def recheck_inspection(inspection_id: str, _admin: dict = Depends(require_admin)
         "image": image,
         "camera": (previous.get("frame") or {}).get("camera"),  # the camera values of the original capture
     }
-    verdict, result, analysis = run_check(
-        frame, position, {"colour": doc.get("colour", ""), "finish": doc.get("finish", "")}, context
+    details = dict(doc.get("details") or {})
+    refreshed = refresh_stored_inspection(doc)
+    details.update(
+        {
+            "traceId": refreshed.get("traceId") or details.get("traceId") or "",
+            "dualTone": bool(refreshed.get("dualTone")),
+            "roofColour": str(refreshed.get("roofColour") or ""),
+            "model": str(refreshed.get("model") or details.get("model") or ""),
+            "mesError": str(refreshed.get("mesError") or ""),
+            "skipColourCheck": bool(refreshed.get("skipColourCheck")),
+            "unscanned": bool(refreshed.get("unscanned")),
+            "finish": str(refreshed.get("finish") or ""),
+        }
     )
+    unscanned = bool(details.get("unscanned")) or str(details.get("mesError") or "") == "No TraceID has been scanned"
+    # Reports re-run is an explicit colour check, including a single-tone roof that has a stored image.
+    skip_colour_check = unscanned
+    if not unscanned:
+        details["skipColourCheck"] = False
+    expected_colour = str(refreshed.get("colour") or doc.get("colour") or "")
+    expected_finish = str(refreshed["finish"]) if "finish" in refreshed else str(doc.get("finish") or "")
+    verdict, result, analysis = run_check(
+        frame,
+        position,
+        {
+            "colour": expected_colour,
+            "finish": expected_finish,
+            "mesError": details.get("mesError") or "",
+        },
+        context,
+    )
+    verdict, result = apply_skip_outcome(
+        verdict,
+        result,
+        unscanned=unscanned,
+        skip_colour_check=skip_colour_check,
+        position=position,
+    )
+    if not unscanned:
+        result["skipped"] = False
     result["recheckedAt"] = datetime.now(timezone.utc).isoformat()
+    inspections.update_expected(inspection_id, expected_colour, expected_finish, details)
     inspections.set_result(inspection_id, verdict, result)
     store_analysis(inspection_id, analysis)
     return inspections.serialize(inspections.get(inspection_id))

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, formatLab, MasterColour } from '../utils/colour';
+import { api, formatLab, MASTER_APPLIES_TO, MasterAppliesTo, MasterColour } from '../utils/colour';
 
 interface Props {
   token: string;
@@ -15,6 +15,7 @@ interface Props {
 /** Save the current aggregated Lab colour as a master (always follows the global ΔE00 Tol setting). */
 export function AddMasterColour({ token, lab, hex, sourceLabel, defaultTolerance, matchedName, focusKey, onSaved }: Props) {
   const [name, setName] = useState('');
+  const [appliesTo, setAppliesTo] = useState<MasterAppliesTo>('both');
   const [message, setMessage] = useState('');
   const [failed, setFailed] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -33,9 +34,11 @@ export function AddMasterColour({ token, lab, hex, sourceLabel, defaultTolerance
         name: name.trim(),
         lab,
         tolerance: null,
+        appliesTo,
       });
       setMessage(`Saved master '${saved.name}' (${saved.hex}).`);
       setName('');
+      setAppliesTo('both');
       onSaved();
     } catch (err) {
       setFailed(true);
@@ -65,6 +68,19 @@ export function AddMasterColour({ token, lab, hex, sourceLabel, defaultTolerance
             if (e.key === 'Enter' && name.trim() && !saving) void save();
           }}
         />
+        <select
+          className="settings-input"
+          aria-label="Used for"
+          title="Hood, roof, or both inspections"
+          value={appliesTo}
+          onChange={(e) => setAppliesTo(e.target.value as MasterAppliesTo)}
+        >
+          {MASTER_APPLIES_TO.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
         <button type="button" className="settings-btn settings-btn--primary" disabled={!name.trim() || saving} onClick={() => void save()}>
           {saving ? 'Saving…' : 'Save Current as Master'}
         </button>

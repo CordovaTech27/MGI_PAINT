@@ -271,6 +271,7 @@
 
 .colour-add__row select {
   width: 96px;
+  flex: 0 0 96px;
 }
 
 .colour-add__row button {

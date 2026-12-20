@@ -206,8 +206,33 @@ def default_roi_centers(count: int, cx: float = 0.50, cy: float = 0.25) -> list[
     return pts[:count]
 
 
+def _roi_half(width: int, s: Settings) -> int:
+    return max(12, int(width * (s.roi_size_pct / 100.0) / 2.0))
+
+
+def _clamp_roi_frac(cx: float, cy: float, half: int, w: int, h: int) -> tuple[float, float]:
+    min_x, max_x = half / max(w, 1), 1.0 - half / max(w, 1)
+    min_y, max_y = half / max(h, 1), 1.0 - half / max(h, 1)
+    return float(min(max(cx / w, min_x), max_x)), float(min(max(cy / h, min_y), max_y))
+
+
+def _roi_centers_overlap(a: tuple[float, float], b: tuple[float, float], half: int, w: int, h: int) -> bool:
+    return abs(a[0] - b[0]) * w < half * 1.6 and abs(a[1] - b[1]) * h < half * 1.6
+
+
+def _roi_center_usable(frame: np.ndarray, clean: np.ndarray, center: tuple[float, float], half: int, s: Settings) -> bool:
+    """True when this auto ROI would pass the same glare/paint checks used for measurement."""
+    h, w = clean.shape[:2]
+    spot = _measure_roi_box(frame, clean, int(center[0] * w), int(center[1] * h), half, s)
+    return bool(spot.good)
+
+
 def auto_rois_around_glare(frame: np.ndarray, s: Settings, count: int) -> list[tuple[float, float]] | None:
-    """Find the largest red glare region and place `count` ROIs cleanly around it (left, above, right, below...)."""
+    """Find the largest glare region and place `count` usable ROIs around it.
+
+    Preferred order is left, above, right, then below. If the spot above the light
+    is off the image or still on glare, that ROI is moved below the light.
+    """
     clean = cv2.GaussianBlur(frame, (3, 3), 0)
     h, w = clean.shape[:2]
     _, _, _, glare = pixel_masks(clean, s)
@@ -221,29 +246,52 @@ def auto_rois_around_glare(frame: np.ndarray, s: Settings, count: int) -> list[t
     gx, gy, gw, gh, _ = stats[best_i]
     gcx = gx + gw / 2.0
     gcy = gy + gh / 2.0
-    half = max(12, int(w * (s.roi_size_pct / 100.0) / 2.0))
+    half = _roi_half(w, s)
     pad = max(8, int(half * 0.25))
+    below_y = gy + gh + half + pad
+    further_below_y = below_y + half
 
     candidates = [
         (gx - half - pad, gcy),
         (gcx, gy - half - pad),
         (gx + gw + half + pad, gcy),
-        (gcx, gy + gh + half + pad),
-        (gx - half - pad, gy - half - pad),
-        (gx + gw + half + pad, gy - half - pad),
+        (gcx, below_y),
         (gx - half - pad, gy + gh + half + pad),
         (gx + gw + half + pad, gy + gh + half + pad),
+        (gx + gw * 0.25, below_y),
+        (gx + gw * 0.75, below_y),
+        (gcx, further_below_y),
+        (gx - half - pad, gy - half - pad),
+        (gx + gw + half + pad, gy - half - pad),
         (gx + gw * 0.25, gy - half - pad),
         (gx + gw * 0.75, gy - half - pad),
-        (gx + gw * 0.25, gy + gh + half + pad),
-        (gx + gw * 0.75, gy + gh + half + pad),
     ]
-    min_x, max_x = half / w, 1.0 - half / w
-    min_y, max_y = half / h, 1.0 - half / h
-    return [
-        (float(min(max(cx / w, min_x), max_x)), float(min(max(cy / h, min_y), max_y)))
-        for cx, cy in candidates[:count]
-    ]
+
+    picked: list[tuple[float, float]] = []
+    leftovers: list[tuple[float, float]] = []
+    seen: set[tuple[float, float]] = set()
+    for cx, cy in candidates:
+        center = _clamp_roi_frac(cx, cy, half, w, h)
+        key = (round(center[0], 5), round(center[1], 5))
+        if key in seen:
+            continue
+        seen.add(key)
+        if any(_roi_centers_overlap(center, other, half, w, h) for other in picked):
+            continue
+        if _roi_center_usable(frame, clean, center, half, s):
+            picked.append(center)
+            if len(picked) >= count:
+                return picked[:count]
+        else:
+            leftovers.append(center)
+
+    for center in leftovers:
+        if any(_roi_centers_overlap(center, other, half, w, h) for other in picked):
+            continue
+        picked.append(center)
+        if len(picked) >= count:
+            break
+    return picked[:count] if picked else None
 
 
 @dataclass
@@ -351,7 +399,7 @@ class Measurement:
 
 def roi_pixels(shape, s: Settings) -> tuple[int, int, int]:
     h, w = shape[:2]
-    r = max(12, int(w * (s.roi_size_pct / 100.0) / 2.0))
+    r = _roi_half(w, s)
     return int(s.roi_cx * w), int(s.roi_cy * h), r
 
 
@@ -409,7 +457,7 @@ def measure_circle(frame: np.ndarray, s: Settings, circle=None) -> Measurement:
         spot = _measure_roi_box(frame, clean, cx, cy, max(8, r), s)
         return combine([spot], s, min_required=1)
 
-    half = max(12, int(w * (s.roi_size_pct / 100.0) / 2.0))
+    half = _roi_half(w, s)
     centers = auto_rois_around_glare(frame, s, s.roi_count) if s.auto_roi_around_glare else None
     if not centers:
         if not s.auto_roi_around_glare and len(s.manual_rois) == s.roi_count:
@@ -455,6 +503,7 @@ class Master:
     tolerance: float | None = None
     aliases: list = field(default_factory=list)
     id: str = ""
+    applies_to: str = "both"  # hood | roof | both
 
 
 @dataclass

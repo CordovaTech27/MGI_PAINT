@@ -8,8 +8,13 @@ import {
   inspectionGlareMaskUrl,
   InspectionRecord,
   inspectionImageUrl,
+  inspectionShowsFinish,
+  inspectionStatusLabel,
+  inspectionStatusTone,
+  isProcessedWithoutScanning,
+  isRoofWithoutColourCheck,
+  isSingleToneRoofNotApplicable,
   sourceLabel,
-  STATUS_LABEL,
 } from '../utils/inspections';
 import { Pairs, Section, Swatch } from './ColourAnalysisPanel';
 import './InspectionDetailsModal.css';
@@ -28,27 +33,48 @@ function optional(label: string, value: ReactNode): Row | null {
 
 function triggerRows(record: InspectionRecord): Row[] {
   return shown([
-    ['VIN', record.vin],
+    ['TraceID', typeof record.details?.traceId === 'string' && record.details.traceId ? record.details.traceId : record.vin],
     ['Source', sourceLabel(record.source)],
     ['Triggered', when(record.triggeredAt)],
+    optional('VSN', typeof record.details?.vsn === 'string' ? record.details.vsn : null),
     optional('Expected colour', record.colour),
-    optional('Expected finish', record.finish),
-    ...extraDetails(record.details).map((row): Row => [row.label, row.value]),
+    ...extraDetails(record.details)
+      .filter((row) => !['traceId', 'vsn', 'finish'].includes(row.key) && !row.key.startsWith('mes'))
+      .map((row): Row => [row.label, row.value]),
   ]);
 }
 
 function resultRows(record: InspectionRecord): Row[] {
   const result = record.result;
   if (!result) return [];
+  if (isProcessedWithoutScanning(record) || isSingleToneRoofNotApplicable(record) || isRoofWithoutColourCheck(record)) {
+    return shown([
+      ['Decision', <b>{inspectionStatusLabel(record)}</b>],
+      isRoofWithoutColourCheck(record) ? null : optional('Actual colour', result.colour),
+      optional('Expected colour', record.colour || (typeof result.expected?.colour === 'string' ? result.expected.colour : null)),
+      optional('Position', typeof record.details?.position === 'string' ? record.details.position : result.position),
+      ['Result', inspectionStatusLabel(record)],
+    ]);
+  }
   const rois = result.rois ?? [];
   const validRois = rois.filter((r) => r.good).length;
   return shown([
-    ['Decision', <b>{STATUS_LABEL[record.status]}</b>],
-    ['Matched colour', result.colour || '–'],
-    optional('Finish', result.finish),
+    ['Decision', <b>{inspectionStatusLabel(record)}</b>],
+    [
+      'Matched colour',
+      <>
+        {result.colour || '–'}
+        {result.masterMatched === true || result.matchStatus === 'MATCH' || result.matchStatus === 'AMBIGUOUS'
+          ? ' · PASS'
+          : result.matchStatus
+            ? ' · FAIL'
+            : ''}
+      </>,
+    ],
+    inspectionShowsFinish(record) ? optional('Finish', result.finish) : null,
     ['ΔE00 / tolerance', `${num(result.deltaE)} / ${result.tolerance ?? '–'}`],
     rois.length ? ['Valid ROIs', `${validRois} / ${rois.length}`] : null,
-    result.finish
+    inspectionShowsFinish(record)
       ? [
           'Flakes (/10k px)',
           `fine ${num(result.flakeDensityFine, 1)} / coarse ${num(result.flakeDensity, 1)} (min ${num(result.flakeDensityMin ?? 2, 1)})`,
@@ -110,7 +136,8 @@ export function InspectionDetailsModal({ record, token, onClose, onRechecked }: 
     }
   }
 
-  const rois = record.result?.rois ?? [];
+  const hideRoofColour = isRoofWithoutColourCheck(record);
+  const rois = hideRoofColour ? [] : (record.result?.rois ?? []);
   const imgW = record.image?.width ?? 0;
   const imgH = record.image?.height ?? 0;
   const stroke = imgW ? Math.max(2, imgW / 500) : 2;
@@ -127,7 +154,9 @@ export function InspectionDetailsModal({ record, token, onClose, onRechecked }: 
               {record.vin} · {when(record.triggeredAt)}
             </span>
           </div>
-          <span className={`report-card__status report-card__status--${record.status}`}>{STATUS_LABEL[record.status]}</span>
+          <span className={`report-card__status report-card__status--${inspectionStatusTone(record)}`}>
+            {inspectionStatusLabel(record)}
+          </span>
           {user?.role === 'admin' && record.image ? (
             <button
               type="button"
@@ -263,7 +292,7 @@ export function InspectionDetailsModal({ record, token, onClose, onRechecked }: 
             </div>
           </div>
 
-          {record.result ? (
+          {record.result && !hideRoofColour ? (
             <div className="analysis-grid">
               <Section title="Measured Colour">
                 <Pairs rows={colour} />
@@ -301,13 +330,13 @@ export function InspectionDetailsModal({ record, token, onClose, onRechecked }: 
                 )}
               </Section>
             </div>
-          ) : (
+          ) : !record.result ? (
             <Section title="Result">
               <p className="analysis-note">
                 {record.status === 'pending' ? 'The colour check has not finished yet.' : 'No colour result was stored for this inspection.'}
               </p>
             </Section>
-          )}
+          ) : null}
         </div>
       </div>
     </div>,

@@ -4,11 +4,12 @@
 # backend\browser-profile, so it can update an installed station in place.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts/build-thin.ps1 [-SkipFrontend] [-NoSmoke] [-Zip]
+# Before replacing an existing release, the older build is zipped as release\MG-Paint-Thin-<date>.zip.
 #
 param(
     [switch]$SkipFrontend,   # reuse frontend\dist instead of running the frontend build
     [switch]$NoSmoke,        # do not start the built app to test it
-    [switch]$Zip             # also write release\MG-Paint-Thin-<date>.zip (no .env / data inside)
+    [switch]$Zip             # also zip the new latest build (the required backup is the older build)
 )
 $ErrorActionPreference = "Stop"
 
@@ -53,6 +54,24 @@ function Invoke-BuildPython([string[]]$PyArgs) {
     }
 }
 
+function Write-ThinZip([string]$sourceRelease, [string]$zipFile) {
+    $stage = Join-Path $env:TEMP ("mg-paint-thin-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    try {
+        robocopy $sourceRelease (Join-Path $stage "MG-Paint-Thin") /E /XD data browser-profile __pycache__ /XF .env *.pyc /NFL /NDL /NJH /NJS /NP | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw "staging the zip failed (robocopy $LASTEXITCODE)" }
+        $releaseFloor = Join-Path $sourceRelease "backend\data\vehicle_reset\reference.png"
+        if (Test-Path $releaseFloor) {
+            $stagedFloor = Join-Path $stage "MG-Paint-Thin\backend\data\vehicle_reset"
+            New-Item -ItemType Directory -Force -Path $stagedFloor | Out-Null
+            Copy-Item $releaseFloor (Join-Path $stagedFloor "reference.png") -Force
+        }
+        Compress-Archive -Path (Join-Path $stage "MG-Paint-Thin") -DestinationPath $zipFile -Force
+    } finally {
+        Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Invoke-Step([string]$name, [scriptblock]$block) {
     Write-Host ""
     Write-Host "==> $name" -ForegroundColor Cyan
@@ -71,7 +90,18 @@ if (-not (Test-Path (Join-Path $root "frontend\dist\index.html"))) { throw "fron
 # 2. the packages of THIS machine must be good, because the build is tested with them
 Invoke-Step "Check the system packages" { Push-Location $backend; try { Invoke-BuildPython @("check_system.py") } finally { Pop-Location } }
 
-# 3. assemble (source only)
+# 3. keep the older build as a zip backup before this rebuild replaces it
+if (Test-Path (Join-Path $release "Start-MG-Paint.bat")) {
+    $previousZip = Join-Path $root ("release\MG-Paint-Thin-{0}.zip" -f (Get-Date -Format "yyyyMMdd-HHmm"))
+    Write-Host ""
+    Write-Host "==> Zip the previous build" -ForegroundColor Cyan
+    Write-ThinZip $release $previousZip
+    Write-Host ("Previous build zip: {0} ({1:N1} MB)" -f $previousZip, ((Get-Item $previousZip).Length / 1MB))
+} else {
+    Write-Host "No previous thin build to zip" -ForegroundColor Yellow
+}
+
+# 4. assemble (source only)
 Write-Host ""
 Write-Host "==> Assemble $release" -ForegroundColor Cyan
 New-Item -ItemType Directory -Force -Path $target | Out-Null
@@ -97,7 +127,7 @@ if (Test-Path $floorSrc) {
     Write-Host "No empty-floor reference image at backend\data\vehicle_reset\reference.png" -ForegroundColor Yellow
 }
 
-# 4. first install only: .env with a fresh JWT secret (an existing one is never overwritten)
+# 5. first install only: .env with a fresh JWT secret (an existing one is never overwritten)
 $envFile = Join-Path $target ".env"
 if (-not (Test-Path $envFile)) {
     $bytes = New-Object byte[] 32
@@ -115,7 +145,7 @@ if (-not (Test-Path $envFile)) {
     Write-Host "Created backend\.env with a new JWT secret"
 }
 
-# 5. launchers (ASCII, CRLF) — prefer station 3.10, fall back to 3.11 / python
+# 6. launchers (ASCII, CRLF) — prefer station 3.10, fall back to 3.11 / python
 $startBat = @'
 @echo off
 setlocal EnableExtensions
@@ -194,7 +224,7 @@ endlocal
 [System.IO.File]::WriteAllText((Join-Path $release "Start-MG-Paint.bat"), ($startBat -replace "`n", "`r`n"))
 [System.IO.File]::WriteAllText((Join-Path $release "Check-System.bat"), ($checkBat -replace "`n", "`r`n"))
 
-# 6. what this build was tested with, to compare on the station
+# 7. what this build was tested with, to compare on the station
 $tested = Invoke-BuildPython @("-c", "import importlib.metadata as m,sys; print('Python', sys.version.split()[0]); [print(n, m.version(n)) for n in ('fastapi','uvicorn','pydantic','pymongo','numpy','opencv-python','PyJWT','bcrypt','python-dotenv')]")
 @(
     "MG Paint thin build (no Python, no packages inside)",
@@ -205,12 +235,12 @@ $tested = Invoke-BuildPython @("-c", "import importlib.metadata as m,sys; print(
     "Tested with:"
 ) + $tested | Set-Content -Path (Join-Path $release "BUILD-INFO.txt") -Encoding ascii
 
-# 7. the build must really be thin
+# 8. the build must really be thin
 $binary = Get-ChildItem $release -Recurse -File -Include *.pyd, *.dll, *.exe, *.so -ErrorAction SilentlyContinue |
     Where-Object { $_.FullName -notlike "$target\data\*" -and $_.FullName -notlike "$target\browser-profile\*" }
 if ($binary) { throw ("compiled files found in the thin build: " + (($binary | Select-Object -First 5 -ExpandProperty Name) -join ", ")) }
 
-# 8. smoke test: start the built app from the release folder with the system packages
+# 9. smoke test: start the built app from the release folder with the system packages
 if (-not $NoSmoke) {
     Invoke-Step "Smoke test (starts the built app on port 3099)" {
         $env:PORT = "3099"; $env:OPEN_BROWSER = "off"; $env:PYTHONDONTWRITEBYTECODE = "1"  # keep the release folder clean
@@ -244,22 +274,14 @@ if (-not $NoSmoke) {
     }
 }
 
-# 9. optional zip for the station (no secrets, no station data)
+# 10. optional zip of the new latest build
 if ($Zip) {
-    $stage = Join-Path $env:TEMP ("mg-paint-thin-" + [guid]::NewGuid().ToString("N"))
-    New-Item -ItemType Directory -Path $stage | Out-Null
-    robocopy $release (Join-Path $stage "MG-Paint-Thin") /E /XD data browser-profile __pycache__ /XF .env *.pyc /NFL /NDL /NJH /NJS /NP | Out-Null
-    if ($LASTEXITCODE -ge 8) { throw "staging the zip failed (robocopy $LASTEXITCODE)" }
-    $releaseFloor = Join-Path $target "data\vehicle_reset\reference.png"
-    if (Test-Path $releaseFloor) {
-        $stagedFloor = Join-Path $stage "MG-Paint-Thin\backend\data\vehicle_reset"
-        New-Item -ItemType Directory -Force -Path $stagedFloor | Out-Null
-        Copy-Item $releaseFloor (Join-Path $stagedFloor "reference.png") -Force
-    }
     $zipFile = Join-Path $root ("release\MG-Paint-Thin-{0}.zip" -f (Get-Date -Format "yyyyMMdd-HHmm"))
-    Compress-Archive -Path (Join-Path $stage "MG-Paint-Thin") -DestinationPath $zipFile -Force
-    Remove-Item $stage -Recurse -Force
-    Write-Host ("Zip: {0} ({1:N1} MB)" -f $zipFile, ((Get-Item $zipFile).Length / 1MB))
+    if ($previousZip -and ($zipFile -eq $previousZip)) {
+        $zipFile = Join-Path $root ("release\MG-Paint-Thin-{0}-latest.zip" -f (Get-Date -Format "yyyyMMdd-HHmm"))
+    }
+    Write-ThinZip $release $zipFile
+    Write-Host ("Latest build zip: {0} ({1:N1} MB)" -f $zipFile, ((Get-Item $zipFile).Length / 1MB))
 }
 
 $size = (Get-ChildItem $release -Recurse -File | Where-Object {

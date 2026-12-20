@@ -2,9 +2,9 @@
 
 Images are kept in one folder per day under the capture folder:
 
-    <captureDir>/<YYYY-MM-DD>/<VIN>_<id>.png            full frame, lossless
-    <captureDir>/<YYYY-MM-DD>/previews/<VIN>_<id>.jpg   1920 px wide, for viewing
-    <captureDir>/<YYYY-MM-DD>/thumbs/<VIN>_<id>.jpg     480 px wide, for report cards
+    <captureDir>/<YYYY-MM-DD>/<TraceID>_<id>.png            full frame, lossless
+    <captureDir>/<YYYY-MM-DD>/previews/<TraceID>_<id>.jpg   1920 px wide, for viewing
+    <captureDir>/<YYYY-MM-DD>/thumbs/<TraceID>_<id>.jpg     480 px wide, for report cards
 
 The files are written by a single background worker so the trigger answers at once;
 the preview stays in memory as well for the Captured view.

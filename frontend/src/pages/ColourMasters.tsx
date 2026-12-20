@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { api, MasterColour, numberOrNull } from '../utils/colour';
+import { api, MASTER_APPLIES_TO, MasterAppliesTo, MasterColour, numberOrNull, parseMasterAppliesTo } from '../utils/colour';
 
 interface Props {
   token: string;
@@ -26,6 +26,7 @@ function MasterDialog({
   const [tolerance, setTolerance] = useState(master.tolerance === null ? '' : String(master.tolerance));
   const [aliases, setAliases] = useState(master.aliases.join(', '));
   const [active, setActive] = useState(master.active);
+  const [appliesTo, setAppliesTo] = useState<MasterAppliesTo>(parseMasterAppliesTo(master.appliesTo));
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -46,6 +47,7 @@ function MasterDialog({
         active,
         tolerance: numberOrNull(tolerance),
         aliases: aliases.split(',').map((alias) => alias.trim()).filter(Boolean),
+        appliesTo,
       });
       onSaved();
       onClose();
@@ -99,6 +101,16 @@ function MasterDialog({
         <label className="colour-dialog__field">
           <span>Other names (comma separated, e.g. the MES colour name)</span>
           <input className="settings-input" value={aliases} onChange={(e) => setAliases(e.target.value)} />
+        </label>
+        <label className="colour-dialog__field">
+          <span>Used for</span>
+          <select className="settings-input" value={appliesTo} onChange={(e) => setAppliesTo(e.target.value as MasterAppliesTo)}>
+            {MASTER_APPLIES_TO.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
         </label>
         <label className="colour-dialog__check">
           <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} />
@@ -195,8 +207,8 @@ export function ColourMasters({ token, masters, onChanged }: Props) {
       <p className="colour-form__hint">
         A master is only a colour: name, measured Lab / hex values and a tolerance. The same name may be used more than once
         when Lab / hex differ (for example two Whites). Pearl or candy is detected separately from the grain. Only{' '}
-        <b>active</b> colours are compared with the measured colour. To add one, load a test image on the left and use “Add to
-        master colours”.
+        <b>active</b> colours are compared with the measured colour. <b>Used for</b> chooses Hood, Roof, or Both. To add one,
+        load a test image on the left and use “Add to master colours”.
       </p>
 
       <div className="colour-masters__scroll">
@@ -211,13 +223,14 @@ export function ColourMasters({ token, masters, onChanged }: Props) {
               <th title="Green (negative) to red (positive)">a</th>
               <th title="Blue (negative) to yellow (positive)">b</th>
               <th title="Largest colour difference that still counts as this colour. — = the global tolerance">Tol ΔE</th>
+              <th title="Hood, roof, or both inspections">Used for</th>
               <th />
             </tr>
           </thead>
           <tbody>
             {masters.length === 0 ? (
               <tr>
-                <td colSpan={9} className="colour-table__empty">
+                <td colSpan={10} className="colour-table__empty">
                   No master colours yet
                 </td>
               </tr>
@@ -250,6 +263,7 @@ export function ColourMasters({ token, masters, onChanged }: Props) {
                   <td>{master.lab[1].toFixed(1)}</td>
                   <td>{master.lab[2].toFixed(1)}</td>
                   <td>{master.tolerance === null ? '—' : master.tolerance}</td>
+                  <td>{MASTER_APPLIES_TO.find((option) => option.value === parseMasterAppliesTo(master.appliesTo))?.label ?? 'Both'}</td>
                   <td className="colour-table__actions" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
                     <button
                       type="button"

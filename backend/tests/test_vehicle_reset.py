@@ -60,6 +60,15 @@ class SpotMatchTests(unittest.TestCase):
             [(1, True), (2, False), (3, True), (4, False)],
         )
 
+    def test_reset_cannot_require_more_spots_than_were_placed(self):
+        self.assertEqual(vehicle_reset.spots_needed(4, 2), 2)
+        self.assertEqual(vehicle_reset.spots_needed(4, 4), 4)
+        self.assertEqual(vehicle_reset.spots_needed(1, 3), 1)
+        floor = _floor()
+        result = vehicle_reset.measure(floor, floor, _rois(), vehicle_reset.spots_needed(4, 2))
+        self.assertTrue(result["reset"])
+        self.assertEqual(result["valid"], 2)
+
     def test_a_spot_outside_the_picture_is_dropped(self):
         self.assertEqual(
             vehicle_reset.normalise_rois(
@@ -72,8 +81,8 @@ class SpotMatchTests(unittest.TestCase):
         )
 
 
-def _step(state, matched, captured=False, busy=False, now=0.0, hold=2.0):
-    return vehicle_reset.step_latch(state, matched, captured, busy, now, hold)
+def _step(state, matched, captured=False, busy=False, now=0.0, hold=2.0, trace_waiting=False):
+    return vehicle_reset.step_latch(state, matched, captured, busy, now, hold, trace_waiting)
 
 
 class LatchTests(unittest.TestCase):
@@ -118,6 +127,12 @@ class LatchTests(unittest.TestCase):
         state, fire = _step(state, True, now=11.1)
         self.assertTrue(fire)
 
+    def test_a_seen_hood_resets_even_when_the_photo_was_not_taken(self):
+        state, _ = _step(vehicle_reset.fresh_latch(), True, now=0)
+        state, _ = _step(state, True, now=2)
+        state, fire = _step(state, True, captured=True, now=2.2)
+        self.assertTrue(fire)
+
     def test_a_stored_hood_resets_even_when_the_floor_stayed_green(self):
         state, _ = _step(vehicle_reset.fresh_latch(), True, now=0)
         state, _ = _step(state, True, now=2)
@@ -125,6 +140,18 @@ class LatchTests(unittest.TestCase):
         self.assertTrue(fire)
         state, fire = _step(state, True, now=2.4)
         self.assertFalse(fire)
+
+    def test_a_waiting_traceid_resets_after_the_floor_leaves_even_without_a_capture(self):
+        state, _ = _step(vehicle_reset.fresh_latch(), True, now=0)
+        state, fire = _step(state, True, now=2)
+        self.assertTrue(fire)
+        state, _ = _step(state, False, now=3, trace_waiting=True)
+        state, _ = _step(state, False, now=4, trace_waiting=True)
+        self.assertFalse(state["announced"])
+        state, fire = _step(state, True, now=4.1, trace_waiting=True)
+        self.assertFalse(fire)
+        state, fire = _step(state, True, now=6.1, trace_waiting=True)
+        self.assertTrue(fire)
 
     def test_a_busy_capture_does_not_reset(self):
         state, _ = _step(vehicle_reset.fresh_latch(), True, busy=True, now=0)
